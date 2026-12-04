@@ -1,0 +1,107 @@
+name: Build
+
+on:
+  push:
+    tags: ['*-ferry*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    # Intel runner: builds and tests x86_64 natively (see README, "How it's built").
+    runs-on: macos-15-intel
+    timeout-minutes: 360
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Work out the release tag
+        run: |
+          version=$(tr -d '[:space:]' < VERSION)
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            tag=$GITHUB_REF_NAME
+            [[ "$tag" == "$version-ferry"* ]] || { echo "Tag $tag doesn't match VERSION $version"; exit 1; }
+          else
+            tag=$version-dev
+          fi
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+
+      - name: Install MacPorts and Gcenx's macports-wine overlay
+        run: |
+          mp=$(gh release view -R macports/macports-base --json tagName -q .tagName)
+          mp=${mp#v}
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/MacPorts.pkg" \
+            "https://github.com/macports/macports-base/releases/download/v$mp/MacPorts-$mp-15-Sequoia.pkg"
+          sudo installer -pkg "$RUNNER_TEMP/MacPorts.pkg" -target /
+          sudo git clone --depth 1 https://github.com/Gcenx/macports-wine /opt/macports-wine
+          echo "macports-wine at $(git -C /opt/macports-wine rev-parse HEAD)"
+          conf=/opt/local/etc/macports/sources.conf
+          { echo "file:///opt/macports-wine"; cat "$conf"; } | sudo tee "$conf.new" >/dev/null
+          sudo mv "$conf.new" "$conf"
+          sudo /opt/local/bin/port -N selfupdate
+          (cd /opt/macports-wine && sudo /opt/local/bin/portindex)
+
+      - name: Hide Homebrew's headers and libraries from the build
+        run: |
+          for d in include lib; do
+            if [[ -e /usr/local/$d ]]; then sudo mv /usr/local/$d /usr/local/$d.hidden; fi
+          done
+
+      - name: Install build dependencies (wine-staging +gstreamer's)
+        run: |
+          sudo /opt/local/bin/port -N install \
+            bison gettext pkgconfig autoconf xz llvm-mingw \
+            gnutls freetype gettext-runtime libinotify libpcap libsdl2 vulkan-loader MoltenVK \
+            gstreamer.framework
+
+      # Wine's build output, keyed on everything that goes into it, so a rerun only repackages.
+      - name: Restore Wine build
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          key: wine-${{ hashFiles('VERSION', 'patches/**', 'build/build.sh') }}
+          path: |
+            ${{ runner.temp }}/ferry-wine-work/install
+            ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
+            ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
+            ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
+            ${{ runner.temp }}/ferry-wine-work/wine/LICENSE
+            ${{ runner.temp }}/ferry-wine-work/wine/AUTHORS
+            ${{ runner.temp }}/ferry-wine-work/wine/README.md
+
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: build/build.sh
+
+      - name: Save Wine build
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.cache.outputs.cache-primary-key }}
+          path: |
+            ${{ runner.temp }}/ferry-wine-work/install
+            ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
+            ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
+            ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
+            ${{ runner.temp }}/ferry-wine-work/wine/LICENSE
+            ${{ runner.temp }}/ferry-wine-work/wine/AUTHORS
+            ${{ runner.temp }}/ferry-wine-work/wine/README.md
+
+      - name: Package
+        run: build/package.sh "$TAG"
+
+      - name: Smoke test (without MacPorts or GStreamer on the machine)
+        run: |
+          sudo mv /opt/local /opt/local.hidden
+          sudo mv /Library/Frameworks/GStreamer.framework /Library/Frameworks/GStreamer.framework.hidden
+          tests/smoke.sh "out/ferry-wine-$TAG-macos-x64.tar.xz"
+
+      - name: Publish pre-release
+        if: github.ref_type == 'tag'
+        run: |
+          gh release create "$TAG" "out/ferry-wine-$TAG-macos-x64.tar.xz" \
+            --prerelease --verify-tag --title "$TAG" \
+            --notes "Wine Staging $(cat VERSION) for macOS (x86_64; runs on Intel Macs and through Rosetta on Apple silicon), with Ferry's patches. A pre-release: not offered by Ferry until it passes the engine checklist."

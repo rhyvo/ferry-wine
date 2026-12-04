@@ -1,0 +1,74 @@
+# Shared helpers for engine tests. Source it, then call use_engine before run_wine.
+#
+# Every Wine run goes through run_wine, which applies the test-safety rules:
+#   - WINEDLLOVERRIDES always includes winedbg.exe=d, so a crash can't start a winedbg crash loop;
+#   - the run is wrapped in a timeout (WINE_TIMEOUT seconds, default 300);
+#   - the prefix is a throwaway one made by new_prefix (removed on exit);
+#   - wine is started directly, never through `arch -x86_64` (it strips DYLD_* variables),
+#     and with DYLD_LIBRARY_PATH / DYLD_FALLBACK_LIBRARY_PATH removed, so the engine must
+#     find its own libraries.
+
+TEST_TMP=${FERRY_WINE_TMP:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}}
+_cleanup_dirs=()
+_prefixes=()
+
+_cleanup() {
+    local p
+    for p in "${_prefixes[@]+"${_prefixes[@]}"}"; do
+        [[ -n "${WINESERVER:-}" ]] && WINEPREFIX="$p" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1
+    done
+    for p in "${_cleanup_dirs[@]+"${_cleanup_dirs[@]}"}"; do rm -rf "$p"; done
+}
+trap _cleanup EXIT
+
+# with_timeout <seconds> <command…>: stock macOS has no `timeout`, so fall back to perl's alarm.
+with_timeout() {
+    local secs=$1; shift
+    if command -v timeout >/dev/null 2>&1; then
+        timeout "$secs" "$@"
+    else
+        perl -e 'alarm shift; exec @ARGV or die "exec: $!"' "$secs" "$@"
+    fi
+}
+
+# use_engine <ferry-wine-*.tar.xz | folder>: unpacks an archive if needed and sets WINE and WINESERVER.
+use_engine() {
+    local src=$1 root
+    if [[ -f "$src" ]]; then
+        root=$(mktemp -d "$TEST_TMP/ferry-wine-engine.XXXXXX")
+        _cleanup_dirs+=("$root")
+        tar -xJf "$src" -C "$root"
+    else
+        root=$src
+    fi
+    WINE=$(find "$root" -path '*/Contents/Resources/wine/bin/wine' -type f | head -n 1)
+    WINESERVER=${WINE%/wine}/wineserver
+    if [[ -z "$WINE" || ! -x "$WINE" || ! -x "$WINESERVER" ]]; then
+        echo "No */Contents/Resources/wine/bin/wine and wineserver in $src" >&2
+        exit 1
+    fi
+}
+
+# new_prefix: prints the path of a new, empty, throwaway WINEPREFIX.
+new_prefix() {
+    local p
+    p=$(mktemp -d "$TEST_TMP/ferry-wine-prefix.XXXXXX")
+    _cleanup_dirs+=("$p")
+    _prefixes+=("$p")
+    echo "$p"
+}
+
+# run_wine <prefix> <args…>: runs `wine <args…>` in that prefix under the safety rules above.
+run_wine() {
+    local prefix=$1; shift
+    env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
+        WINEPREFIX="$prefix" \
+        WINEDLLOVERRIDES="winedbg.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" \
+        WINEDEBUG="${WINEDEBUG:--all}" \
+        with_timeout "${WINE_TIMEOUT:-300}" "$WINE" "$@"
+}
+
+# wait_wineserver <prefix>: waits (with a timeout) until that prefix's wineserver has exited.
+wait_wineserver() {
+    WINEPREFIX="$1" with_timeout "${WINE_TIMEOUT:-300}" "$WINESERVER" -w
+}
