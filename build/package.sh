@@ -18,7 +18,7 @@ MP=${MACPORTS_PREFIX:-/opt/local}
 OUT=${OUT:-$ROOT/out}
 SRC=$WORK/wine
 INSTALL=$WORK/install
-GST=/Library/Frameworks/GStreamer.framework
+GST=$MP/Library/Frameworks/GStreamer.framework
 export PATH="$MP/bin:$MP/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 
 PKG=$WORK/pkg

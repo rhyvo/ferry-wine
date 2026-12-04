@@ -45,7 +45,8 @@ while IFS= read -r patch || [[ -n "$patch" ]]; do
 done < "$ROOT/patches/series"
 
 echo "==> Configuring"
-GST_PKGCONFIG=/Library/Frameworks/GStreamer.framework/Commands/pkg-config
+GST_PKGCONFIG=$MP/Library/Frameworks/GStreamer.framework/Commands/pkg-config
+[[ -x "$GST_PKGCONFIG" ]] || { echo "No $GST_PKGCONFIG (MacPorts port gstreamer.framework)" >&2; exit 1; }
 cd "$SRC"
 # Gcenx's Portfile: deployment target 14.0 on macOS 15+, -O2 for both sides, no -L in the
 # cross flags, and Wine's own install-sh.
