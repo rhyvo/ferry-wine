@@ -26,13 +26,13 @@ else fail "wine --version printed '$out', expected 'wine-$VERSION (Staging)'"; f
 # 2. Environment setup. Keep Wine's own diagnostics for the FreeType check below.
 if WINEDEBUG=-all,err+winediag run_wine "$prefix" wineboot -u >"$log" 2>&1 && wait_wineserver "$prefix"; then
     pass "wineboot -u exits 0"
+    if grep -q "cannot find the FreeType font library" "$log"; then
+        fail "Wine can't find its bundled FreeType"
+    else
+        pass "FreeType found"
+    fi
 else
     fail "wineboot -u failed"; tail -n 40 "$log"
-fi
-if grep -q "cannot find the FreeType font library" "$log"; then
-    fail "Wine can't find its bundled FreeType"
-else
-    pass "FreeType found"
 fi
 
 # 3. 64-bit cmd

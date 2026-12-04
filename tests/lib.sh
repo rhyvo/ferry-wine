@@ -61,11 +61,13 @@ new_prefix() {
 # run_wine <prefix> <args…>: runs `wine <args…>` in that prefix under the safety rules above.
 run_wine() {
     local prefix=$1; shift
-    env -u DYLD_LIBRARY_PATH -u DYLD_FALLBACK_LIBRARY_PATH \
-        WINEPREFIX="$prefix" \
-        WINEDLLOVERRIDES="winedbg.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}" \
-        WINEDEBUG="${WINEDEBUG:--all}" \
+    (
+        unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH
+        export WINEPREFIX="$prefix"
+        export WINEDLLOVERRIDES="winedbg.exe=d${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
+        export WINEDEBUG="${WINEDEBUG:--all}"
         with_timeout "${WINE_TIMEOUT:-300}" "$WINE" "$@"
+    )
 }
 
 # wait_wineserver <prefix>: waits (with a timeout) until that prefix's wineserver has exited.
