@@ -14,6 +14,7 @@ use_engine "$1"
 LAA_EXE=$2
 [[ -f "$LAA_EXE" ]] || { echo "No $LAA_EXE" >&2; exit 2; }
 unset WINE_LARGE_ADDRESS_AWARE
+if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
 
 failures=0
 pass() { echo "PASS: $1"; }

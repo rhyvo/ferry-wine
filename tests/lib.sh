@@ -85,6 +85,20 @@ new_prefix() {
     printf -v "$1" '%s' "$p"
 }
 
+# no_usable_metal: if this machine has no Metal GPU that MoltenVK can use, prints why and returns 0.
+# Every Mac that runs macOS 14 has one, but CI's virtual machines don't: GitHub's Apple-silicon
+# runner shows no GPU, its Intel runner only Apple's paravirtualized one, and on both Wine hangs
+# at startup once MoltenVK loads (branch ci-diag-vulkan, run 47574721935).
+no_usable_metal() {
+    local gpu
+    gpu=$(system_profiler SPDisplaysDataType 2>/dev/null || true)
+    grep -q "Metal Support" <<<"$gpu" && ! grep -q "Paravirtual" <<<"$gpu" && return 1
+    echo "no usable Metal GPU here ($(sed -n 's/^ *Chipset Model: //p' <<<"$gpu" | head -n 1 | grep . || echo none))"
+}
+
+# vulkan_off: turns Vulkan off for the Wine processes this test starts (no driver to find).
+vulkan_off() { export VK_DRIVER_FILES=/nonexistent/vulkan-off.json VK_ICD_FILENAMES=/nonexistent/vulkan-off.json; }
+
 # run_wine <prefix> <args…>: runs `wine <args…>` in that prefix under the safety rules above.
 run_wine() {
     local prefix=$1; shift

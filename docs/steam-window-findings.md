@@ -299,3 +299,7 @@ Steam already passes `--disable-gpu --disable-gpu-compositing --no-sandbox` for 
 - Without a driver, CEF's in-process GPU thread spins at startup. With a separate GPU process (no patch 0002), the same spin stays out of sight behind the black window.
 - Patch 0003 makes Wine point the loader at the engine's own `share/vulkan/icd.d/MoltenVK_icd.json` unless `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` is set. `tests/smoke.sh` now checks that Vulkan finds a device through a driver inside the engine.
 - This affects every Vulkan user of the engine (DXVK, for example), not just Steam.
+- **CI (fix round 1, part 3).** Once MoltenVK loads, Wine hangs at startup on GitHub's runners: wineboot waits on explorer.exe, whose threads wait on win32u's display lock.
+  - Diagnostic run 47574721935 on branch `ci-diag-vulkan`: the Intel runner has only "Apple Paravirtualized Graphics Device (Metal 2)", and the Apple-silicon runner shows no GPU at all. Both hang with Vulkan on and both finish within 60 s with Vulkan off.
+  - On a real Mac (Apple A18 Pro, Metal 4) nothing hangs.
+  - The tests now turn Vulkan off when there's no usable Metal GPU and report the Vulkan check as SKIP. The engine-side hang without a usable GPU isn't fixed (the lock holder wasn't identified); real Macs always have one.

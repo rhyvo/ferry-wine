@@ -17,6 +17,21 @@ VERSION=$(tr -d '[:space:]' < "$HERE/../VERSION")
 failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
+# skip: loud on purpose, in the log, as a CI annotation and in the job summary.
+skip() {
+    echo "SKIP: $1"
+    if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+        echo "::warning title=smoke.sh skipped a check::$1"
+        [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || echo "**SKIP:** $1" >> "$GITHUB_STEP_SUMMARY"
+    fi
+}
+
+# Without a Metal GPU that MoltenVK can use (CI's virtual machines), the Wine checks run with
+# Vulkan turned off and the Vulkan check is skipped; see no_usable_metal in lib.sh.
+if vulkan_off_why=$(no_usable_metal); then
+    vulkan_off
+    skip "Vulkan: $vulkan_off_why, so this run has Vulkan turned off and doesn't check patch 0003"
+fi
 
 # 0. Runs on Ferry's minimum macOS: no binary in the engine may need a newer one.
 MIN_MACOS=14.0
@@ -61,6 +76,7 @@ else fail "32-bit cmd /c echo ok32 printed: $out"; fi
 #    each one names must resolve to a file inside the engine too.
 vklog="$prefix.vulkan.log"
 _cleanup_dirs+=("$vklog")
+if [[ -z "${vulkan_off_why:-}" ]]; then
 engine_real=$(cd "$ENGINE_DIR" && pwd -P)
 out=$( (unset VK_DRIVER_FILES VK_ICD_FILENAMES; VK_LOADER_DEBUG=driver run_wine "$prefix" "$VKCHECK") 2>"$vklog" | tr -d '\r') || true
 devices=$(sed -n 's/^VULKAN_DEVICES=//p' <<<"$out")
@@ -78,6 +94,7 @@ if [[ "${devices:-0}" -ge 1 && -n "$manifests" && -z "$bad" ]]; then
 else
     fail "Vulkan: ${out:-no output}; driver manifests found: ${manifests:-none}${bad:+; outside the engine or missing: $bad}"
     grep -a "ERROR" "$vklog" | sort -u | head -n 5
+fi
 fi
 
 # 6. Windows libraries install: Microsoft Visual C++ redistributables

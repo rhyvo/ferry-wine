@@ -61,7 +61,7 @@ On top of Wine Staging it applies the patches in `build/upstream-patches/`, the 
 
 Everything in the archive runs on **macOS 14.0** or later (Ferry's minimum). MacPorts' ready-made packages for macOS 15 need 15.0, so `build/macports.sh` rebuilds the libraries Wine uses from source for 14.0, and `tests/smoke.sh` fails if any binary in the archive needs a newer macOS.
 
-It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages for the build tools. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
+It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). That runner is a virtual machine without a Metal GPU MoltenVK can use (only Apple's paravirtualized one), and Wine hangs at startup there once MoltenVK loads. So `tests/smoke.sh` and `tests/laa.sh` turn Vulkan off on such machines, and the Vulkan check shows up as a SKIP in the job log and summary. Patch 0003's Vulkan check runs on a real Mac. An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages for the build tools. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
 
 MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`, `build/macports.sh` and `build/common.sh`. After changing any of them, run the workflow on main first (about 80 minutes), so tag runs find the cache.
 
