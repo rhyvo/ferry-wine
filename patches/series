@@ -1,3 +1,4 @@
 0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch
 0002-kernelbase-steamwebhelper-cef-args.patch
 0003-ntdll-vulkan-driver-files.patch
+0004-winemac-menu-bar.patch

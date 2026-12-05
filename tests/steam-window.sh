@@ -42,25 +42,9 @@ _cleanup_dirs+=("$wincheck")
 swiftc -O -o "$wincheck/wincheck" "$HERE/wincheck.swift"
 
 new_prefix prefix
-# Processes of this prefix only: other Wine programs (games started by Ferry) are left alone.
-# Windows processes rename themselves (ps then no longer shows their environment), so a process is
-# also this prefix's if it has a file (its working folder, its .exe…) inside the prefix.
-prefix_pids() {
-    {
-        ps -axwwE -o pid=,command= | grep -E " WINEPREFIX=$prefix( |\$)" | awk '{print $1}'
-        lsof -nP -w -u "$(id -u)" -F pn 2>/dev/null |
-            awk -v p="$prefix" '/^p/ {pid = substr($0, 2)} /^n/ && (substr($0, 2) == p || index(substr($0, 2), p "/") == 1) {print pid}'
-    } | sort -un || true
-}
+prefix_pids() { pids_of_prefix "$prefix"; }
 in_prefix() { prefix_pids | grep -qx "$1"; }
-stop_prefix() {
-    WINEPREFIX="$prefix" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1 || true
-    sleep 3
-    local left; left=$(prefix_pids)
-    [[ -z "$left" ]] || { echo "killing leftover processes: $left"; kill -9 $left 2>/dev/null || true; sleep 1; }
-    left=$(prefix_pids)
-    [[ -z "$left" ]] && echo "no processes of the test prefix left" || echo "WARNING: still running: $left"
-}
+stop_prefix() { stop_prefix_processes "$prefix"; }
 
 echo "==> Prefix $prefix, capture and logs in $SHOTS"
 run_wine "$prefix" wineboot -u >"$SHOTS/wineboot.log" 2>&1 && wait_wineserver "$prefix"

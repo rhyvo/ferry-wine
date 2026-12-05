@@ -85,6 +85,30 @@ new_prefix() {
     printf -v "$1" '%s' "$p"
 }
 
+# pids_of_prefix <prefix>: the processes of that prefix only, one pid per line; other Wine programs
+# (games started by Ferry) are left out. Windows processes rename themselves (ps then no longer
+# shows their environment), so a process is also the prefix's if it has a file (its working
+# folder, its .exe…) inside the prefix.
+pids_of_prefix() {
+    local prefix=$1
+    {
+        ps -axwwE -o pid=,command= | grep -E " WINEPREFIX=$prefix( |\$)" | awk '{print $1}'
+        lsof -nP -w -u "$(id -u)" -F pn 2>/dev/null |
+            awk -v p="$prefix" '/^p/ {pid = substr($0, 2)} /^n/ && (substr($0, 2) == p || index(substr($0, 2), p "/") == 1) {print pid}'
+    } | sort -un || true
+}
+
+# stop_prefix_processes <prefix>: stops that prefix's wineserver, then kills what is left of it.
+stop_prefix_processes() {
+    local prefix=$1 left
+    WINEPREFIX="$prefix" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1 || true
+    sleep 3
+    left=$(pids_of_prefix "$prefix")
+    [[ -z "$left" ]] || { echo "killing leftover processes: $left"; kill -9 $left 2>/dev/null || true; sleep 1; }
+    left=$(pids_of_prefix "$prefix")
+    [[ -z "$left" ]] && echo "no processes of the test prefix left" || echo "WARNING: still running: $left"
+}
+
 # no_usable_metal: if this machine has no Metal GPU that MoltenVK can use, prints why and returns 0.
 # Every Mac that runs macOS 14 has one, but CI's virtual machines don't: GitHub's Apple-silicon
 # runner shows no GPU, its Intel runner only Apple's paravirtualized one, and on both Wine hangs
