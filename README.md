@@ -25,7 +25,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | Patch | What it does |
 |---|---|
 | `0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch` | `WINE_LARGE_ADDRESS_AWARE=1` makes 32-bit programs large address aware, so they can use up to 4 GB. |
-| `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --in-process-gpu --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=single` uses `--single-process` instead of `--in-process-gpu`; `FERRY_STEAM_CEF=off` turns it off. Why: `docs/steam-window-findings.md`. |
+| `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=inprocess` uses `--in-process-gpu` instead of `--single-process`; `FERRY_STEAM_CEF=off` turns it off. Each time it applies, one WARN line goes to the log (channel `process`); `WINEDEBUG=trace+process` adds the full command line. Why: `docs/steam-window-findings.md`. |
 
 ## Releases
 

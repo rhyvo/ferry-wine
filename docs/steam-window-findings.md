@@ -282,8 +282,13 @@ Measured with `tests/steam-window.sh` (Ferry's three Steam arguments, Windows 10
 | Candidate 1 | ours + 0002, `FERRY_STEAM_CEF=single` | `… --single-process` | one `steamwebhelper` | dark 0%, 189 colours |
 | Candidate 2 | ours + 0002, `FERRY_STEAM_CEF=inprocess` | `… --in-process-gpu` | browser + 2 utility + renderer, no GPU process | dark 0%, 189 colours |
 | A/B | ours + 0002, `FERRY_STEAM_CEF=off` | Steam's own switches only | as 0b | dark 100%, 1 colour |
-| Repeats | ours + 0002 | | | default (`inprocess`): sign-in form 10 of 11 runs; `single`: 8 of 8 |
+| Repeats | ours + 0002 | | | `inprocess`: sign-in form 10 of 11 runs; `single`: 8 of 8 (before the default changed) |
 
-The one failed `inprocess` run hung at startup: the browser process stopped before starting any child (`loader_section` wait timed out, held by a thread that was creating a window), and Steam showed "Steamwebhelper is not responding". With the GPU in the browser process, a hang in its start-up takes the browser down with it, where a separate GPU process would likely have been restarted by Chromium; `--single-process` runs the same GPU start-up in the browser process, so it isn't immune either, though it didn't hang in 8 runs. Worth watching in Ferry; `FERRY_STEAM_CEF=single` is the switch to try.
+The one failed `inprocess` run hung at startup: the browser process stopped before starting any child (`loader_section` wait timed out, held by a thread that was creating a window), and Steam showed "Steamwebhelper is not responding". With the GPU in the browser process, a hang in its start-up takes the browser down with it, where a separate GPU process would likely have been restarted by Chromium; `--single-process` runs the same GPU start-up in the browser process, so it isn't immune either, though it didn't hang in 8 runs. That's why the default changed (below).
 
-Steam already passes `--disable-gpu --disable-gpu-compositing --no-sandbox` for Ferry's arguments, so the rule only adds the missing switch. The black window comes from the separate GPU process alone, as above. Both variants draw, so 0002 defaults to `--in-process-gpu` (Chromium's supported process model) and keeps `FERRY_STEAM_CEF=single` as the fallback. Steam's pages after signing in are still to be checked by hand.
+Steam already passes `--disable-gpu --disable-gpu-compositing --no-sandbox` for Ferry's arguments, so the rule only adds the missing switch. The black window comes from the separate GPU process alone, as above. Both variants draw. 0002 first defaulted to `--in-process-gpu` (Chromium's supported process model, as the ranking above preferred for stability). **After the 1-in-11 startup hang it defaults to `--single-process`** (ruling R15):
+- `single` passed 8 of 8 with no hang;
+- it's what MetalSharp ships to users who sign in to Steam;
+- a hang at startup is worse than any known cost of single-process mode.
+
+`FERRY_STEAM_CEF=inprocess` keeps the other variant available. The rule logs one WARN line per firing (mode only), since Ferry runs Steam with `WINEDEBUG=fixme-all` and WARNs land in the user's log; the full command line is a TRACE (`WINEDEBUG=trace+process`, ruling R16). Steam's pages after signing in are still to be checked by hand.

@@ -7,12 +7,12 @@ pGetDC, so that drawing goes nowhere.
 
 When steamwebhelper.exe under \Steam\bin\cef\ is started without --type= (the browser process),
 CreateProcessInternalW appends whichever of --disable-gpu --disable-gpu-compositing
---in-process-gpu --no-sandbox it lacks, so the compositor runs inside the browser process and
-draws onto its own windows. Renderers stay separate processes; they hand frames over in shared
-memory, not through windows. FERRY_STEAM_CEF=single uses --single-process instead of
---in-process-gpu (MetalSharp's choice for Steam); FERRY_STEAM_CEF=off turns the rule off. Both
-variants show the sign-in window; the default keeps Chromium's supported process model. The full
-resulting command line is logged with WINEDEBUG=warn+process.
+--single-process --no-sandbox it lacks, so browser, renderer and compositor run in one process
+and draw onto its own windows. This is MetalSharp's choice for Steam; in testing it showed the
+sign-in window 8 of 8 times. FERRY_STEAM_CEF=inprocess uses --in-process-gpu instead (renderers
+stay separate; it hung once at startup in 11 runs); FERRY_STEAM_CEF=off turns the rule off.
+Each time the rule fires it logs one WARN line (channel process) with the mode; the full
+resulting command line is logged with WINEDEBUG=trace+process.
 
 The approach is MetalSharp Wine's Steam launcher rule (dlls/kernelbase/launchers.c,
 LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
@@ -30,8 +30,8 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 + * (no pGetDC), so Steam's windows stay black. Its browser process gets switches that move the
 + * drawing onto its windows into the browser process. The approach is MetalSharp Wine's Steam rule
 + * (dlls/kernelbase/launchers.c, LGPL-2.1-or-later); this is Ferry's own implementation.
-+ * FERRY_STEAM_CEF: unset or "inprocess" (default: the GPU process becomes a thread of the browser;
-+ * renderers stay separate), "single" (everything in one process, as MetalSharp does), "off". */
++ * FERRY_STEAM_CEF: unset or "single" (default: everything in one process, as MetalSharp does),
++ * "inprocess" (the GPU process becomes a thread of the browser; renderers stay separate), "off". */
 +
 +/* whether an argument after argv[0] is sw (or, with prefix, starts with it); case-insensitive,
 + * quotes ignored */
@@ -74,7 +74,7 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 +{
 +    static const WCHAR *single[] = { L"--disable-gpu", L"--disable-gpu-compositing", L"--single-process", L"--no-sandbox" };
 +    static const WCHAR *inprocess[] = { L"--disable-gpu", L"--disable-gpu-compositing", L"--in-process-gpu", L"--no-sandbox" };
-+    const WCHAR *name = app_name, *p, **sw = inprocess;
++    const WCHAR *name = app_name, *p, **sw = single;
 +    WCHAR mode[16], *ret;
 +    size_t len = wcslen( cmdline ) + 1, rest;
 +    unsigned int i;
@@ -86,9 +86,9 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 +    if (cmdline_has_switch( cmdline, L"--type=", TRUE )) return NULL;   /* children follow the browser */
 +
 +    n = GetEnvironmentVariableW( L"FERRY_STEAM_CEF", mode, ARRAY_SIZE(mode) );
-+    if (!n || n >= ARRAY_SIZE(mode)) wcscpy( mode, L"inprocess" );   /* unset (or unknown and too long) */
++    if (!n || n >= ARRAY_SIZE(mode)) wcscpy( mode, L"single" );   /* unset (or unknown and too long) */
 +    if (!wcsicmp( mode, L"off" )) return NULL;
-+    if (!wcsicmp( mode, L"single" )) sw = single;
++    if (!wcsicmp( mode, L"inprocess" )) sw = inprocess;
 +
 +    for (i = 0; i < 4; i++) len += wcslen( sw[i] ) + 1;
 +    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return NULL;
@@ -99,11 +99,11 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 +        wcscat( ret, L" " );
 +        wcscat( ret, sw[i] );
 +    }
-+    WARN( "steamwebhelper: FERRY_STEAM_CEF=%s, full command line follows\n", debugstr_w(mode) );
-+    for (p = ret; *p; p += rest)   /* in pieces: debugstr_wn stops at ~300 characters */
++    WARN( "Steam CEF rule applied to steamwebhelper.exe (FERRY_STEAM_CEF=%s)\n", debugstr_w(mode) );
++    if (TRACE_ON(process)) for (p = ret; *p; p += rest)   /* in pieces: debugstr_wn stops at ~300 characters */
 +    {
 +        rest = min( wcslen( p ), 120 );
-+        WARN( "steamwebhelper: %s\n", debugstr_wn( p, rest ));
++        TRACE( "steamwebhelper: %s\n", debugstr_wn( p, rest ));
 +    }
 +    return ret;
 +}
