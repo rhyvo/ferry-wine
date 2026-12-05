@@ -17,7 +17,10 @@ WORK=${WORK:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ferry-wine-work}
 MP=${MACPORTS_PREFIX:-/opt/local}
 OUT=${OUT:-$ROOT/out}
 SRC=$WORK/wine
+BUILD=${BUILD:-$SRC}   # Wine's build folder (build/local.sh builds out of the source tree)
 INSTALL=$WORK/install
+# MacPorts installed as root (CI) needs sudo to extract sources; build/local.sh's own doesn't.
+SUDO=; [[ -O "$MP" ]] || SUDO=sudo
 GST=$MP/Library/Frameworks/GStreamer.framework
 export PATH="$MP/bin:$MP/sbin:/usr/bin:/bin:/usr/sbin:/sbin"
 
@@ -108,7 +111,7 @@ while IFS= read -r soname; do
     else
         echo "    system/absent $soname"
     fi
-done < <(sed -n 's/^#define SONAME_[A-Z0-9_]* "\(.*\)"$/\1/p' "$SRC/include/config.h")
+done < <(sed -n 's/^#define SONAME_[A-Z0-9_]* "\(.*\)"$/\1/p' "$BUILD/include/config.h")
 
 echo "==> MoltenVK"
 bundle "$MP/lib/libMoltenVK.dylib"
@@ -147,7 +150,7 @@ ports=$(for f in "${bundled_src[@]}"; do
     echo "$owner"
 done | sort -u)
 for p in $ports; do
-    sudo port -q extract "$p" >/dev/null
+    $SUDO port -q extract "$p" >/dev/null
     work=$(port work "$p")
     n=0
     while IFS= read -r f; do
@@ -156,7 +159,7 @@ for p in $ports; do
         cp "$f" "$TP/$p/$rel"
         n=$((n + 1))
     done < <(licence_files "$work")
-    sudo port -q clean --work "$p" >/dev/null
+    $SUDO port -q clean --work "$p" >/dev/null
     [[ $n -gt 0 ]] || die "no licence files found in the source of MacPorts port $p"
     port info --line --version --revision --license --homepage "$p" \
         | awk -F'\t' -v p="$p" '{printf "%s %s_%s\n  licence: %s\n  source: MacPorts port %s; %s\n\n", p, $1, $2, $3, p, $4}' >> "$index"

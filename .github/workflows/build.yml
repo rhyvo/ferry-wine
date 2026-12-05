@@ -30,14 +30,14 @@ jobs:
           echo "TAG=$tag" >> "$GITHUB_ENV"
 
       # MacPorts with the dependencies takes ~80 minutes to build, so /opt/local is cached as a tar
-      # (sudo keeps root ownership), keyed on the pins in build/pins.env and build/macports.sh.
+      # (sudo keeps root ownership), keyed on the pins in build/pins.env, build/macports.sh and build/common.sh.
       # Caches saved on main are visible to tag runs.
       - name: Work out the MacPorts cache key
         id: mpkey
         run: |
           grep -E '^MACPORTS_(VERSION|WINE_COMMIT)=' build/pins.env >> "$GITHUB_ENV"
           . build/pins.env
-          echo "key=macports-$MACPORTS_VERSION-${MACPORTS_WINE_COMMIT:0:12}-${{ hashFiles('build/macports.sh') }}" >> "$GITHUB_OUTPUT"
+          echo "key=macports-$MACPORTS_VERSION-${MACPORTS_WINE_COMMIT:0:12}-${{ hashFiles('build/macports.sh', 'build/common.sh') }}" >> "$GITHUB_OUTPUT"
 
       - name: Restore MacPorts
         id: mpcache
@@ -89,7 +89,7 @@ jobs:
         id: cache
         uses: actions/cache/restore@v4
         with:
-          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh') }}
+          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh', 'build/common.sh') }}
           path: |
             ${{ runner.temp }}/ferry-wine-work/install
             ${{ runner.temp }}/ferry-wine-work/wine/include/config.h

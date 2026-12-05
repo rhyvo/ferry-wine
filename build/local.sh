@@ -1,0 +1,175 @@
+#!/bin/bash
+# Builds the engine on a Mac, to try patches in minutes instead of waiting on CI. Same pins,
+# configure options, Gcenx base patches and patches/series as CI (shared in build/common.sh),
+# x86_64 with macOS 14.0 as the deployment target. Nothing here publishes anything.
+#
+#   build/local.sh deps            Once: MacPorts (no root, no password) and the dependencies, all
+#                                  built from source for x86_64 and macOS 14.0. Takes hours.
+#   build/local.sh build           Fetches and patches Wine the first time, then configures, builds
+#                                  and installs. After that it is the same as rebuild.
+#   build/local.sh rebuild         Applies patches/series again and rebuilds only what changed.
+#   build/local.sh package [tag]   Packages like CI: $FERRY_WINE_BUILD/out/ferry-wine-<tag>-macos-x64.tar.xz
+#                                  (tag defaults to "local"), for tests/smoke.sh and the like.
+#
+# Everything lives in $FERRY_WINE_BUILD (default ~/ferry-wine-build): MacPorts in macports/,
+# Wine's source in wine/ (a git repo: tag "base" is Wine + Staging + Gcenx's patches), the build in
+# wine-build/, the install in install/. Homebrew (/opt/homebrew) is kept out of the environment.
+# At most $JOBS (default 4) build jobs. Every step stops cleanly if free disk space falls below
+# 8 GB; free space and the folder's size at each step go to space.log.
+set -euo pipefail
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+. "$(dirname "$0")/common.sh"
+
+LB=${FERRY_WINE_BUILD:-$HOME/ferry-wine-build}
+MP=$LB/macports
+SRC=$LB/wine
+STAGING=$LB/wine-staging
+BUILD=$LB/wine-build
+INSTALL=$LB/install
+JOBS=${JOBS:-4}
+MIN_FREE_GB=8
+SPACE_LOG=$LB/space.log
+AS=                                  # MacPorts here is the user's own: no sudo
+export GIT_CEILING_DIRECTORIES=$LB   # git must never see a parent folder as the Wine tree
+git_local() { git -C "$SRC" -c user.name=ferry-wine-local -c user.email=local@ferry-wine.invalid "$@"; }
+
+die() { echo "local.sh: $*" >&2; exit 1; }
+free_gb() { df -g "$LB" | awk 'NR == 2 {print $4}'; }
+
+# need_space <step>: logs free space and the folder's size; stops if free space is too low.
+need_space() {
+    local free
+    free=$(free_gb)
+    echo "$(date '+%F %T') $1: ${free} GB free, $(du -sg "$LB" | cut -f1) GB in $LB" >> "$SPACE_LOG"
+    (( free >= MIN_FREE_GB )) || { echo "Stopping before $1: ${free} GB free, need $MIN_FREE_GB." >&2; exit 3; }
+}
+
+kill_tree() { local c; for c in $(pgrep -P "$1"); do kill_tree "$c"; done; kill -TERM "$1" 2>/dev/null || true; }
+
+# guarded <step> <command…>: runs a long step, checking free space every 20 s; stops it cleanly
+# if free space falls below the limit, and logs the lowest free space seen.
+guarded() {
+    local step=$1 pid free low status=0; shift
+    need_space "$step"
+    low=$(free_gb)
+    "$@" & pid=$!
+    while kill -0 "$pid" 2>/dev/null; do
+        sleep 20
+        free=$(free_gb); (( free < low )) && low=$free
+        if (( free < MIN_FREE_GB )); then
+            echo "Stopping $step: ${free} GB free, need $MIN_FREE_GB." >&2
+            kill_tree "$pid"; wait "$pid" 2>/dev/null || true
+            echo "$(date '+%F %T') $step: stopped, ${free} GB free" >> "$SPACE_LOG"
+            exit 3
+        fi
+    done
+    wait "$pid" || status=$?
+    echo "$(date '+%F %T') $step: done (exit $status), lowest free ${low} GB, $(du -sg "$LB" | cut -f1) GB in $LB" >> "$SPACE_LOG"
+    return "$status"
+}
+
+cmd_deps() {
+    local conf=$MP/etc/macports/macports.conf base=$LB/macports-base-src
+    mkdir -p "$LB"
+    if [[ ! -x "$MP/bin/port" ]]; then
+        need_space "MacPorts $MACPORTS_VERSION"
+        rm -rf "$base"; mkdir -p "$base"
+        curl -fsSL --retry 3 "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/MacPorts-$MACPORTS_VERSION.tar.bz2" \
+            | tar -xj -C "$base" --strip-components 1
+        (cd "$base" && ./configure --prefix="$MP" --with-no-root-privileges \
+            --with-applications-dir="$MP/Applications" --with-frameworks-dir="$MP/Library/Frameworks" \
+            --without-startupitems && make -j"$JOBS" && make install)
+        rm -rf "$base"
+        # x86_64 everywhere (Gcenx's setup for Apple silicon), all from source for macOS 14.0
+        # (MacPorts' ready-made packages are for /opt/local), and the job limit.
+        printf '%s\n' "build_arch x86_64" "macosx_deployment_target 14.0" \
+            "buildfromsource always" "buildmakejobs $JOBS" >> "$conf"
+    fi
+    # MacPorts refuses to build anything when the Command Line Tools are older than the macOS
+    # release (e.g. CLT 26 on macOS 27), though they build these ports fine. In this private
+    # MacPorts that check only warns; updating the Command Line Tools (Software Update) is better.
+    perl -0pi -e 's/ui_error( "The installed version of the Command Line Tools for Xcode[^\n]*\n)\s*return 1\n/ui_warn$1/' \
+        "$MP/libexec/macports/lib/port1.0/portutil.tcl"
+    grep -q macports-wine "$MP/etc/macports/sources.conf" || macports_add_overlay "$MP" "$LB/macports-wine"
+    guarded "dependencies" macports_install_deps "$MP"
+}
+
+# apply_series: moves the Wine tree to base + patches/series. The new tree is built in a scratch
+# index, then checked out from the current one, so only files whose contents change are rewritten
+# and make rebuilds only what they affect. Sets RECONFIGURE when configure itself changed.
+apply_series() {
+    local index=$LB/.series-index tree new old changed patch
+    rm -f "$index"
+    GIT_INDEX_FILE=$index git_local read-tree base
+    while IFS= read -r patch; do
+        echo "    $(basename "$patch")"
+        GIT_INDEX_FILE=$index git_local apply --cached --whitespace=nowarn "$patch" ||
+            { rm -f "$index"; die "$(basename "$patch") doesn't apply"; }
+    done < <(series_patches)
+    tree=$(GIT_INDEX_FILE=$index git_local write-tree)
+    rm -f "$index"
+    old=$(git_local rev-parse -q --verify refs/ferry/series || git_local rev-parse base)
+    if [[ "$tree" == "$(git_local rev-parse "$old^{tree}")" ]]; then
+        echo "    (patches/series unchanged)"; return 0
+    fi
+    new=$(git_local commit-tree "$tree" -p base -m "patches/series")
+    changed=$(git_local diff --name-only HEAD "$new")
+    git_local checkout -q --detach "$new"
+    git_local update-ref refs/ferry/series "$new"
+    echo "$changed" | sed 's/^/    changed: /'
+    # The generated files Wine Staging's patchinstall also regenerates.
+    if git_local diff --quiet base HEAD -- configure.ac aclocal.m4; then :; else
+        (cd "$SRC" && autoreconf -f) && RECONFIGURE=1
+    fi
+    if git_local diff --quiet base HEAD -- server/protocol.def; then :; else
+        (cd "$SRC" && ./tools/make_requests)
+    fi
+    if [[ -n "$(git_local status --porcelain)" ]]; then
+        git_local add -A && git_local commit -q -m "generated files"
+    fi
+}
+
+cmd_build() {
+    [[ -x "$MP/bin/port" ]] || die "run build/local.sh deps first"
+    wine_env "$MP"
+    # x86_64 on any Mac: the compiler targets x86_64 and --build says so, as MacPorts' muniversal
+    # does for this port when building x86_64 on Apple silicon (triplet.add_build cross).
+    export CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
+    RECONFIGURE=
+    if [[ ! -d "$SRC/.git" ]]; then
+        need_space "fetch and patch Wine"
+        wine_fetch "$SRC" "$STAGING"
+        wine_apply_base "$SRC" "$STAGING"
+        rm -rf "$STAGING"
+        git_local init -q
+        git_local add -A
+        git_local commit -q -m "Wine $FERRY_VERSION + Wine Staging + build/upstream-patches"
+        git_local tag base
+    fi
+    echo "==> Applying patches/series"
+    apply_series
+    if [[ ! -f "$BUILD/Makefile" || -n "$RECONFIGURE" ]]; then
+        need_space "configure"
+        mkdir -p "$BUILD"
+        (cd "$BUILD" && wine_configure "$MP" "$SRC" "$INSTALL" --build=x86_64-apple-darwin)
+    fi
+    echo "==> Building with $JOBS jobs"
+    guarded "make" make -C "$BUILD" -j"$JOBS"
+    need_space "install"
+    make -C "$BUILD" install-lib >/dev/null
+    echo "==> Installed into $INSTALL"
+}
+
+cmd_package() {
+    [[ -x "$INSTALL/bin/wine" ]] || die "run build/local.sh build first"
+    need_space "package"
+    WORK=$LB BUILD=$BUILD MACPORTS_PREFIX=$MP OUT=$LB/out "$FERRY_ROOT/build/package.sh" "${1:-local}"
+    rm -rf "$LB/pkg"
+}
+
+case "${1:-}" in
+    deps) cmd_deps ;;
+    build|rebuild) cmd_build ;;
+    package) cmd_package "${2:-}" ;;
+    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+esac

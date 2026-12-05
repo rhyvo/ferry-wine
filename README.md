@@ -10,6 +10,8 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `build/upstream-patches/` | The macOS fixes Gcenx's `wine-staging` recipe applies on top of Wine Staging. They are part of the base build, not Ferry's own fixes. |
 | `patches/series` | Ferry's patches, one file name per line, applied in order after Wine Staging. Each patch lives in `patches/`. |
 | `build/pins.env` | The MacPorts release and Gcenx's macports-wine commit the build uses. Bumped deliberately, in their own commit. |
+| `build/common.sh` | The steps CI and the local build share: dependency list, fetching and patching Wine, the build environment and configure options. |
+| `build/local.sh` | Builds the engine on a Mac, for trying patches (see "Building on a Mac"). |
 | `build/macports.sh` | Installs MacPorts, Gcenx's overlay and the build's dependencies (CI). |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
@@ -51,13 +53,29 @@ Everything in the archive runs on **macOS 14.0** or later (Ferry's minimum). Mac
 
 It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages for the build tools. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
 
-MacPorts and its dependencies are cached between runs, keyed on `build/pins.env` and `build/macports.sh`. After changing either, run the workflow on main first (about 80 minutes), so tag runs find the cache.
+MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`, `build/macports.sh` and `build/common.sh`. After changing any of them, run the workflow on main first (about 80 minutes), so tag runs find the cache.
 
 ## Credits
 
 - [Wine](https://www.winehq.org), the Windows compatibility layer this is built on.
 - [Wine Staging](https://gitlab.winehq.org/wine/wine-staging), the patch set on top of Wine.
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
+
+## Building on a Mac
+
+`build/local.sh` builds the same engine on a Mac (Apple silicon or Intel), so patches can be tried in minutes instead of waiting on CI. It uses the same pins, configure options, Gcenx patches and `patches/series` as CI (shared in `build/common.sh`), and builds x86_64 for macOS 14.0. Everything goes in `~/ferry-wine-build` (or `$FERRY_WINE_BUILD`): a MacPorts of its own, built from source without root (no password, nothing in `/opt/local`), Wine's source, the build, and the output. Homebrew is kept out of the build. It uses at most 4 build jobs (`JOBS`), and every step stops if free disk space falls below 8 GB.
+
+```
+build/local.sh deps            # once, takes hours: MacPorts and the dependencies, from source
+build/local.sh build           # once: fetch and patch Wine, configure, build, install (about an hour)
+build/local.sh rebuild         # after changing patches/series or a patch: rebuilds only what changed
+build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's
+tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz
+```
+
+Wine's source folder is a git repository whose tag `base` is Wine + Wine Staging + Gcenx's patches. `rebuild` builds base + `patches/series` in a scratch index and checks it out, so only files whose contents change are rewritten. If a patch touches `configure.ac` or `server/protocol.def`, it reruns autoreconf/configure or `tools/make_requests`, as Wine Staging does. Nothing from the local build is published.
+
+On Apple silicon, MacPorts builds everything for x86_64 (`build_arch x86_64`, Gcenx's setup) and Wine is built with `clang -arch x86_64 … --build=x86_64-apple-darwin`, which is what MacPorts itself does for this port there. If the Command Line Tools are older than the macOS release (e.g. version 26 on macOS 27), MacPorts would refuse to build at all. In this private MacPorts that check is turned into a warning, but updating the Command Line Tools is better.
 
 ## Third-party software in the archive
 
