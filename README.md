@@ -7,6 +7,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | Path | What it is |
 |---|---|
 | `VERSION` | The Wine Staging version the engine builds on. |
+| `build/upstream-patches/` | The macOS fixes Gcenx's `wine-staging` recipe applies on top of Wine Staging. They are part of the base build, not Ferry's own fixes. |
 | `patches/series` | Ferry's patches, one file name per line, applied in order after Wine Staging. Each patch lives in `patches/`. |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
@@ -32,6 +33,10 @@ To test an archive yourself: `tests/smoke.sh ferry-wine-<tag>-macos-x64.tar.xz`.
 ## How it's built
 
 The build follows Gcenx's `wine-staging` MacPorts recipe ([macports-wine](https://github.com/Gcenx/macports-wine), `emulators/wine-devel`) with the configure options of his [macOS Wine builds](https://github.com/Gcenx/macOS_Wine_builds), so it behaves like the Wine Staging that Ferry already runs. The dependencies come from MacPorts and Gcenx's overlay (llvm-mingw, libinotify, GStreamer.framework).
+
+On top of Wine Staging it applies the patches in `build/upstream-patches/`, taken from Gcenx's recipe: `0001-win32u-Enable-host-Vulkan-portability-enumeration.diff`, from [`emulators/wine-devel/files/`](https://github.com/Gcenx/macports-wine/tree/4e1af8b6a3e574175bdd1a84bb5b9d491c28f591/emulators/wine-devel/files) at macports-wine commit `4e1af8b6a3e574175bdd1a84bb5b9d491c28f591`. It lets Vulkan (and so DXVK) find MoltenVK. Ferry's own fixes go in `patches/series` after them.
+
+Everything in the archive runs on **macOS 14.0** or later (Ferry's minimum). MacPorts' ready-made packages for macOS 15 need 15.0, so the workflow rebuilds the libraries Wine uses from source for 14.0, and `tests/smoke.sh` fails if any binary in the archive needs a newer macOS.
 
 It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
 

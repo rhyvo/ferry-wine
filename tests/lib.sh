@@ -33,7 +33,8 @@ with_timeout() {
     fi
 }
 
-# use_engine <ferry-wine-*.tar.xz | folder>: unpacks an archive if needed and sets WINE and WINESERVER.
+# use_engine <ferry-wine-*.tar.xz | folder>: unpacks an archive if needed and sets WINE, WINESERVER
+# and ENGINE_DIR (the Resources/wine folder).
 use_engine() {
     local src=$1 root
     if [[ -f "$src" ]]; then
@@ -45,10 +46,28 @@ use_engine() {
     fi
     WINE=$(find "$root" -path '*/Contents/Resources/wine/bin/wine' -type f | head -n 1)
     WINESERVER=${WINE%/wine}/wineserver
+    ENGINE_DIR=${WINE%/bin/wine}
     if [[ -z "$WINE" || ! -x "$WINE" || ! -x "$WINESERVER" ]]; then
         echo "No */Contents/Resources/wine/bin/wine and wineserver in $src" >&2
         exit 1
     fi
+}
+
+# macho_too_new <folder> <max>: lists each Mach-O file under <folder> whose minimum macOS
+# (LC_BUILD_VERSION minos or LC_VERSION_MIN_MACOSX) is above <max>, or unknown, as "<minos> <path>".
+macho_too_new() {
+    local dir=$1 max=$2 f minos
+    find "$dir" -type f -exec file -F $'\t' {} + | awk -F '\t' '/Mach-O/ && $1 !~ / \(for architecture /{print $1}' |
+    while IFS= read -r f; do
+        minos=$(otool -arch x86_64 -l "$f" 2>/dev/null | awk '
+            /cmd LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" {print $2; exit}
+            /cmd LC_VERSION_MIN_MACOSX/ {v = 1} v && $1 == "version" {print $2; exit}')
+        awk -v a="${minos:-unknown}" -v b="$max" 'BEGIN {
+            if (a == "unknown") exit 0
+            split(a, x, "."); split(b, y, ".")
+            for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
+            exit 1 }' && echo "${minos:-unknown} $f"
+    done
 }
 
 # new_prefix <variable>: makes a new, empty, throwaway WINEPREFIX (removed on exit) and stores its

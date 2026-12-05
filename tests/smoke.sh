@@ -14,6 +14,12 @@ failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
+# 0. Runs on Ferry's minimum macOS: no binary in the engine may need a newer one.
+MIN_MACOS=14.0
+too_new=$(macho_too_new "$ENGINE_DIR" "$MIN_MACOS")
+if [[ -z "$too_new" ]]; then pass "every Mach-O runs on macOS $MIN_MACOS"
+else fail "Mach-O files need a macOS newer than $MIN_MACOS:"; sed "s|$ENGINE_DIR/||" <<<"$too_new"; fi
+
 new_prefix prefix
 log="$prefix.log"
 _cleanup_dirs+=("$log")

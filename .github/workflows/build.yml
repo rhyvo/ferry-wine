@@ -51,18 +51,28 @@ jobs:
           done
 
       - name: Install build dependencies (wine-staging +gstreamer's)
+        id: deps
         run: |
-          sudo /opt/local/bin/port -N install \
-            bison gettext pkgconfig autoconf xz llvm-mingw \
-            gnutls freetype gettext-runtime libinotify libpcap libsdl2 vulkan-loader MoltenVK \
-            gstreamer.framework
+          port="sudo /opt/local/bin/port -N"
+          runtime="gnutls freetype gettext-runtime libinotify libpcap libsdl2 vulkan-loader MoltenVK"
+          $port install bison gettext pkgconfig autoconf xz llvm-mingw gstreamer.framework $runtime
+          # Everything that goes into the archive must run on macOS 14.0, Ferry's minimum. MacPorts'
+          # ready-made packages for Sequoia need 15.0, so rebuild the libraries Wine uses, and what
+          # they need at run time, from source for 14.0. Build-only tools stay as packages.
+          echo "macosx_deployment_target 14.0" | sudo tee -a /opt/local/etc/macports/macports.conf
+          libs=$(/opt/local/bin/port -q rdeps --no-build $runtime | grep -v ':' | tr -d ' ')
+          echo "Rebuilding from source:" $runtime $libs
+          $port -s -n upgrade --force $(printf '%s\n' $runtime $libs | sort -u)
+          /opt/local/bin/port -q installed active | tee "$RUNNER_TEMP/ports.txt"
+          echo "hash=$(shasum -a 256 "$RUNNER_TEMP/ports.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
-      # Wine's build output, keyed on everything that goes into it, so a rerun only repackages.
+      # Wine's build output, keyed on everything that goes into it (including the installed
+      # MacPorts versions), so a rerun only repackages.
       - name: Restore Wine build
         id: cache
         uses: actions/cache/restore@v4
         with:
-          key: wine-${{ hashFiles('VERSION', 'patches/**', 'build/build.sh') }}
+          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh') }}
           path: |
             ${{ runner.temp }}/ferry-wine-work/install
             ${{ runner.temp }}/ferry-wine-work/wine/include/config.h

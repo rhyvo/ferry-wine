@@ -37,6 +37,13 @@ curl -fsSL --retry 3 "https://github.com/wine-staging/wine-staging/archive/refs/
 echo "==> Applying Wine Staging"
 python3 "$STAGING/staging/patchinstall.py" DESTDIR="$SRC" --all
 
+echo "==> Applying build/upstream-patches (the macOS fixes Gcenx's recipe carries)"
+for patch in "$ROOT"/build/upstream-patches/*.diff "$ROOT"/build/upstream-patches/*.patch; do
+    [[ -e "$patch" ]] || continue
+    echo "    $(basename "$patch")"
+    (cd "$SRC" && git apply --whitespace=nowarn "$patch")
+done
+
 echo "==> Applying patches/series"
 while IFS= read -r patch || [[ -n "$patch" ]]; do
     [[ -z "$patch" || "$patch" == \#* ]] && continue
@@ -48,8 +55,8 @@ echo "==> Configuring"
 GST_PKGCONFIG=$MP/Library/Frameworks/GStreamer.framework/Commands/pkg-config
 [[ -x "$GST_PKGCONFIG" ]] || { echo "No $GST_PKGCONFIG (MacPorts port gstreamer.framework)" >&2; exit 1; }
 cd "$SRC"
-# Gcenx's Portfile: deployment target 14.0 on macOS 15+, -O2 for both sides, no -L in the
-# cross flags, and Wine's own install-sh.
+# Gcenx's Portfile: deployment target 14.0 on macOS 15+ (also Ferry's minimum), -O2 for both
+# sides, no -L in the cross flags, and Wine's own install-sh.
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CC=clang CXX=clang++
 export CFLAGS="-O2" CROSSCFLAGS="-O2"
