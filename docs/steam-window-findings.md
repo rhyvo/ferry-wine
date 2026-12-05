@@ -81,7 +81,7 @@ The goal is to see the real `steamwebhelper` command lines and window layout und
     2. `NtQueryInformationProcess( h, ProcessBasicInformation, &pbi, sizeof(pbi), NULL )` → `pbi.PebBaseAddress`. Implemented in 11.23 (`process.c:1116`; the address comes from the server's `get_process_info` reply).
     3. `ReadProcessMemory` (→ `NtReadVirtualMemory`, `dlls/ntdll/unix/virtual.c:6716`) of the `PEB` at that address → `peb.ProcessParameters`.
     4. `ReadProcessMemory` of the `RTL_USER_PROCESS_PARAMETERS` at that address → `params.CommandLine.Length` and `.Buffer`.
-    5. If `params.Flags` lacks `PROCESS_PARAMS_FLAG_NORMALIZED` (`winternl.h`), `Buffer` is an offset: add the params address to it. Wine normally stores them normalized (`dlls/ntdll/env.c:577`), so this is a safety check.
+    5. If the parameters' `Flags` lack `PROCESS_PARAMS_FLAG_NORMALIZED`, `Buffer` is an offset: add the params address to it. mingw's `winternl.h` has neither: define the constant as `0x1` (Wine's value) and read `Flags` as `*(ULONG *)(params.Reserved1 + 8)` (after `MaximumLength` and `Length`). Wine normally stores them normalized (`dlls/ntdll/env.c:577`), so this is a safety check.
     6. `ReadProcessMemory` of `Length` bytes from `Buffer` (cap at 64 KB). Print `pid`, `szExeFile` and the whole command line on one line.
   - **Errors:** print what failed (`OpenProcess`/read error code) and go on. A 32-bit process may not read through the 64-bit layout; that's fine, since only steamwebhelper matters here.
   - Use the structures from `winternl.h` (`PEB`, `RTL_USER_PROCESS_PARAMETERS`, `PROCESS_BASIC_INFORMATION`), not hand-written offsets.
@@ -149,7 +149,7 @@ Also confirm the prefix reports Windows 10. On Windows 11 22H2+, Chromium's soft
 
 The same patch with `FERRY_STEAM_CEF=inprocess`. Only the compositor moves into the browser process; renderers stay separate, which is more stable than single-process. They send frames to the compositor through shared memory, not through windows, so they don't hit the GetDC problem.
 - MetalSharp gives exactly this pair (`--in-process-gpu --disable-gpu-compositing`) to Battle.net, whose login and main windows "stayed black" without it, and `--in-process-gpu` to EA, Rockstar and Ubisoft.
-- For Steam it chose `--single-process` instead, and its history doesn't say whether `--in-process-gpu` was tried for Steam.
+- For Steam it chose `--single-process` for Ferry's case. Its history does show `--in-process-gpu` for Steam: the original `steam-cef-swiftshader-v1` entry appends it (with SwiftShader switches) to command lines *without* `--disable-gpu`. For command lines *with* `--disable-gpu`, which is Ferry's case, the history doesn't show `--in-process-gpu` being tried.
 
 Try it in Task 4 as the second run. If both variants draw, prefer this one for stability.
 
@@ -269,3 +269,21 @@ What I could **not** check:
 - whether Steam passes `-cef-single-process`/`-cef-in-process-gpu` through.
 
 Running Steam or Wine was out of scope. Step 0 covers all three.
+
+## Task 4 results (2026-12-05, Apple silicon through Rosetta)
+
+Measured with `tests/steam-window.sh` (Ferry's three Steam arguments, Windows 10 prefix):
+
+| Run | Engine | Browser `steamwebhelper` command line ends with | Processes | Result |
+|---|---|---|---|---|
+| 0a | MetalSharp Wine 12.0 (installed) | Steam's own `… --disable-gpu --disable-gpu-compositing --no-sandbox …`, then the rule's ` --disable-gpu --disable-gpu-compositing --single-process --no-sandbox` (logged: `appending launcher CEF arguments`) | one `steamwebhelper` | dark 0%, 189 colours |
+| 0b | ours, no patch | Steam's own switches only | browser + `--type=gpu-process` + 2 utility + renderer | dark 100%, 1 colour |
+| 0c | ours, no patch, `-cef-single-process` / `-cef-in-process-gpu` added to Steam's arguments | unchanged: Steam doesn't pass either to CEF | as 0b | dark 100%, 1 colour (both) |
+| Candidate 1 | ours + 0002, `FERRY_STEAM_CEF=single` | `… --single-process` | one `steamwebhelper` | dark 0%, 189 colours |
+| Candidate 2 | ours + 0002, `FERRY_STEAM_CEF=inprocess` | `… --in-process-gpu` | browser + 2 utility + renderer, no GPU process | dark 0%, 189 colours |
+| A/B | ours + 0002, `FERRY_STEAM_CEF=off` | Steam's own switches only | as 0b | dark 100%, 1 colour |
+| Repeats | ours + 0002 | | | default (`inprocess`): sign-in form 10 of 11 runs; `single`: 8 of 8 |
+
+The one failed `inprocess` run hung at startup: the browser process stopped before starting any child (`loader_section` wait timed out, held by a thread that was creating a window), and Steam showed "Steamwebhelper is not responding". With the GPU in the browser process, a hang in its start-up takes the browser down with it, where a separate GPU process would likely have been restarted by Chromium; `--single-process` runs the same GPU start-up in the browser process, so it isn't immune either, though it didn't hang in 8 runs. Worth watching in Ferry; `FERRY_STEAM_CEF=single` is the switch to try.
+
+Steam already passes `--disable-gpu --disable-gpu-compositing --no-sandbox` for Ferry's arguments, so the rule only adds the missing switch. The black window comes from the separate GPU process alone, as above. Both variants draw, so 0002 defaults to `--in-process-gpu` (Chromium's supported process model) and keeps `FERRY_STEAM_CEF=single` as the fallback. Steam's pages after signing in are still to be checked by hand.

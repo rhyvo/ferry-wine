@@ -1,6 +1,6 @@
 # Ferry's Wine Engine
 
-The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: [Wine Staging](https://gitlab.winehq.org/wine/wine-staging) plus Ferry's patches (none yet), built for macOS x86_64. It runs directly on Intel Macs and through Rosetta on Apple silicon, with both 32- and 64-bit Windows programs (Wine's WoW64 mode).
+The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: [Wine Staging](https://gitlab.winehq.org/wine/wine-staging) plus Ferry's patches (below), built for macOS x86_64. It runs directly on Intel Macs and through Rosetta on Apple silicon, with both 32- and 64-bit Windows programs (Wine's WoW64 mode).
 
 ## What's here
 
@@ -17,7 +17,15 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
 | `tests/smoke.sh` | Smoke test for a built archive. `tests/lib.sh` holds the helpers every engine test uses. |
 | `tests/laa.sh` | Tests `WINE_LARGE_ADDRESS_AWARE=1` (patch 0001), which lets a 32-bit program use up to 4 GB, with `tests/programs/laa.c`. |
+| `tests/steam-window.sh` | Manual test, needs a display: installs Steam in a throwaway prefix, starts it with Ferry's arguments and checks that the "Sign in to Steam" window shows content (patch 0002), measured by `tests/wincheck.swift`. `tests/programs/proclist.c` and `winlist.c` can record every process's full command line and the window list while it runs. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
+
+## Ferry's patches
+
+| Patch | What it does |
+|---|---|
+| `0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch` | `WINE_LARGE_ADDRESS_AWARE=1` makes 32-bit programs large address aware, so they can use up to 4 GB. |
+| `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --in-process-gpu --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=single` uses `--single-process` instead of `--in-process-gpu`; `FERRY_STEAM_CEF=off` turns it off. Why: `docs/steam-window-findings.md`. |
 
 ## Releases
 
@@ -61,6 +69,7 @@ MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`
 - [Wine](https://www.winehq.org), the Windows compatibility layer this is built on.
 - [Wine Staging](https://gitlab.winehq.org/wine/wine-staging), the patch set on top of Wine.
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
+- [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), whose Steam launcher rule (`dlls/kernelbase/launchers.c`, LGPL-2.1-or-later) is the approach behind patch 0002: Steam's browser process gets switches that keep CEF's drawing in one process. Patch 0002 is Ferry's own implementation of it.
 
 ## Building on a Mac
 
