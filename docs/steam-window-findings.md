@@ -9,7 +9,7 @@ Sources read (nothing was built or run):
 - **Our base**: Wine 11.23 + Staging, `git show base:<path>` in `~/ferry-wine-build/wine`, checked against upstream `wine-11.23`.
 - **MetalSharp Wine**:
   - the installed x86_64 bundle, `~/Library/Application Support/Ferry/Runtimes/x64/MetalSharp-Wine-x86_64.app` (read with `strings` only);
-  - its published source, github.com/metalsharp/MetalSharp-Wine: branch `source/wine-x86_64` and `patches/wine-x86_64/`.
+  - its published source, github.com/metalsharp/MetalSharp-Wine: the Wine tree on branch `source/wine-x86_64`, and the patch series `patches/wine-x86_64/` on branch `main`.
 - **Earlier Steam tests on this Mac**: `~/Claude/ferry-steam-intel-test/results.txt` (2026-12-03/04).
 - **Chromium** (`main`), to see how CEF puts pixels on a window. Steam's CEF is older than `main`, but the paths below have existed for years.
 
@@ -70,18 +70,32 @@ The goal is to see the real `steamwebhelper` command lines and window layout und
 
 **Full command lines.**
 - Wine's `TRACE( "app %s cmdline %s" )` in `CreateProcessInternalW` (11.23 `dlls/kernelbase/process.c:544`) can't be used. `debugstr_w` cuts its output at ~290 characters (`include/wine/debug.h`, `char buffer[300]`), and Steam's browser-process command line is longer.
-- Use one of these instead:
-  - **`wmic process get processid,commandline`** run in the same prefix while Steam is up (Wine's WMI `Win32_Process.CommandLine`). Check that it prints whole lines before relying on it.
-  - **A small test program**, `tests/programs/proclist.c`, built like `laa.c`. It walks `CreateToolhelp32Snapshot` processes, opens each, reads its command line with `NtQueryInformationProcess(ProcessCommandLineInformation)`, and prints it whole.
-  - **Candidate 1's own log** (below), which prints the full final command line in chunks.
-- Whichever is used must show the browser `steamwebhelper.exe` line (no `--type=`) in full. That's the check that settles runs 20–23.
+- These **don't work on Wine 11.23**, checked in `~/ferry-wine-build/wine`:
+  - `wmic process get processid,commandline`: `get_cmdline()` (`dlls/wbemprox/builtin.c:3778–3782`) returns the command line only for the calling process. For any other it returns NULL (`/* FIXME handle different process case */`).
+  - `NtQueryInformationProcess(ProcessCommandLineInformation)`: there's no case for that class in the switch (`dlls/ntdll/unix/process.c`, from line 1088). It falls to `default:` and fails with `STATUS_INVALID_INFO_CLASS`.
+  - Candidate 1's own log needs the patch, so it can't serve Steps 0b/0c on the unpatched build. It's still useful after the patch.
+- **Use a test program that reads each process's command line from that process's own memory: `tests/programs/proclist.c`** (~90 lines).
+  - **Build:** 64-bit with Wine's mingw, the same way Task 2 builds `laa.c` (`x86_64-w64-mingw32-gcc -O2`, from `<prefix>/libexec/llvm-mingw/bin`). It has to be 64-bit to read the 64-bit `steamwebhelper.exe`: its PEB and `RTL_USER_PROCESS_PARAMETERS` use 64-bit pointers. Confirm the helper is 64-bit with `file` on the installed exe.
+  - **For each process** from `CreateToolhelp32Snapshot( TH32CS_SNAPPROCESS, 0 )` / `Process32FirstW`/`Process32NextW`:
+    1. `OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid )`.
+    2. `NtQueryInformationProcess( h, ProcessBasicInformation, &pbi, sizeof(pbi), NULL )` → `pbi.PebBaseAddress`. Implemented in 11.23 (`process.c:1116`; the address comes from the server's `get_process_info` reply).
+    3. `ReadProcessMemory` (→ `NtReadVirtualMemory`, `dlls/ntdll/unix/virtual.c:6716`) of the `PEB` at that address → `peb.ProcessParameters`.
+    4. `ReadProcessMemory` of the `RTL_USER_PROCESS_PARAMETERS` at that address → `params.CommandLine.Length` and `.Buffer`.
+    5. If `params.Flags` lacks `PROCESS_PARAMS_FLAG_NORMALIZED` (`winternl.h`), `Buffer` is an offset: add the params address to it. Wine normally stores them normalized (`dlls/ntdll/env.c:577`), so this is a safety check.
+    6. `ReadProcessMemory` of `Length` bytes from `Buffer` (cap at 64 KB). Print `pid`, `szExeFile` and the whole command line on one line.
+  - **Errors:** print what failed (`OpenProcess`/read error code) and go on. A 32-bit process may not read through the 64-bit layout; that's fine, since only steamwebhelper matters here.
+  - Use the structures from `winternl.h` (`PEB`, `RTL_USER_PROCESS_PARAMETERS`, `PROCESS_BASIC_INFORMATION`), not hand-written offsets.
+  - **How to run it:** with the same `WINEPREFIX` and engine while the black (or drawn) sign-in window is up, so it joins the same wineserver, and redirect its output to a file.
+- The output must show the browser `steamwebhelper.exe` line (no `--type=`) in full. That's the check that settles runs 20–23.
 
 **Window layout.** `tests/programs/winlist.c` (~60 lines) walks `EnumWindows` + `EnumChildWindows`. For each window it prints: `hwnd`, class, title, owner pid, parent, `WS_CHILD`, `WS_EX_LAYERED`, and `GetPropW(hwnd, L"Chromium.WindowTranslucent")`.
 
 **Step 0a: MetalSharp (the working engine).**
-- Install the newest MetalSharp x86_64 release (or, to match run 11, v11.12).
+- Use the copy already installed: `~/Library/Application Support/Ferry/Runtimes/x64/MetalSharp-Wine-x86_64.app` (MetalSharp Wine 12.0, which has the Steam rule).
+  - Ruling R14: use it read-only, with a throwaway `WINEPREFIX`. Never modify anything under `~/Library/Application Support/Ferry`.
+  - Reinstalling, or downloading an older MetalSharp (e.g. v11.12 to match run 11), needs the author's OK.
 - Run the recipe with `WINEDEBUG=warn+process` and grep the log for `appending launcher CEF arguments`. MetalSharp logs its rule with `WARN` on channel `process`; the appended string is short, so truncation doesn't matter.
-- Record the full steamwebhelper command lines, the window list, and whether the window draws.
+- Record the full steamwebhelper command lines (`proclist.exe` run with MetalSharp's `wine` and the same prefix), the window list, and whether the window draws.
 - Expected: the rule fires, the browser command line ends with `--single-process --no-sandbox`, there's no `--type=gpu-process` child, and the window draws.
 - If the rule *doesn't* fire and Steam still draws, the flags aren't MetalSharp's mechanism. Then Candidate 3 (remote-child layers) moves up, and the window list will show why.
 
@@ -95,12 +109,17 @@ Also confirm the prefix reports Windows 10. On Windows 11 22H2+, Chromium's soft
 
 **From:** MetalSharp Wine, `dlls/kernelbase/launchers.c` on branch `source/wine-x86_64`.
 - The file's header is LGPL-2.1-or-later, "for MetalSharp", from WineForge (whose launcher policy MetalSharp's x86_64 Wine carries). MetalSharp's `docs/LICENSES.md` states that its Wine changes are LGPL-2.1-or-later; only its own scripts and docs are AGPL-3.0.
-- Keep the file's copyright header verbatim if code is copied, and credit "MetalSharp Wine (WineForge launcher policy), LGPL-2.1-or-later" in the patch header.
+- **Porting (ruling R13): write our own short implementation of the same flag rule; don't copy `launchers.c`.**
+  - Credit MetalSharp for the approach in the patch's comment and header, and in the README, e.g. "approach from MetalSharp Wine's Steam launcher rule (LGPL-2.1-or-later)".
+  - If any code is copied after all, the copied file keeps its LGPL copyright header unchanged.
 - Don't copy `share/metalsharp/steam/steamwebhelper-wrapper.c`. It's an on-disk wrapper (the shim approach, which Steam undoes) and has no licence header.
 
 **Relevant history** (`source/wine-x86_64`, `dlls/kernelbase/launchers.c`):
-- 2026-11-07 `89e8f210ca`: any CEF/Chrome/Edge browser process gets `--in-process-gpu`. Launcher-specific rules take precedence. At that time Steam's entry *blocked* command lines containing `--disable-gpu`, which Ferry's flags produce. So with Ferry's flags Steam got nothing from this.
-- 2026-11-12 `4dea4fc8f6` "show Steam CEF login with single-process webhelper": if the browser command line has `--disable-gpu` and no `--type=` or `--single-process`, append `--single-process`.
+- **Steam's original entry** (`launcher-compat/steam-cef-swiftshader-v1`): already there when `89e8f210ca` landed, and still at head.
+  - For a steamwebhelper command line *without* `--disable-gpu` (and not `--type=crashpad-handler`), it appends `--no-sandbox --in-process-gpu --disable-gpu --disable-d3d11 --enable-unsafe-swiftshader --use-gl=angle --use-angle=swiftshader`.
+  - A command line *with* `--disable-gpu`, which is Ferry's case, got nothing.
+- `89e8f210ca` (authored 2026-10-23, committed 2026-11-07): any other CEF/Chrome/Edge browser process gets `--in-process-gpu`. Launcher-specific rules take precedence, so Steam with Ferry's flags still got nothing.
+- 2026-11-12 `4dea4fc8f6` "show Steam CEF login with single-process webhelper": if the browser command line has `--disable-gpu` and no `--type=` or `--single-process`, append `--single-process`. That's the change made specifically for the `--disable-gpu` (Ferry) case. MetalSharp's existing `--in-process-gpu` recipe was kept for the case without `--disable-gpu`, and `--single-process` was added for this one. This supports ranking `--single-process` first.
 - 2026-11-13 `68850f5bda` "force software rendering for Steam CEF": always append `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox` to the browser process. If `--single-process` is already there, append the rest unless all are present. Switches are matched as whole tokens (`command_line_has_switch_ci`, quote-aware).
 
 **What to write (Ferry's version, our base 11.23):**
@@ -138,7 +157,7 @@ Try it in Task 4 as the second run. If both variants draw, prefer this one for s
 
 Use this only if Step 0 shows a window whose owner pid differs from its parent's pid, or if Step 0a shows MetalSharp draws without its Steam rule firing.
 
-**From:** MetalSharp Wine, `patches/wine-x86_64/0061-win32u-winemac.drv-a-child-window-in-another-process.patch` (commit `8ffe13ea24`, 2026-11-14). It's a Wine change, LGPL-2.1-or-later. Written for Edge WebView2, whose browser draws into a child of its host's window from its own process.
+**From:** MetalSharp Wine, branch `main`, `patches/wine-x86_64/0061-win32u-winemac.drv-a-child-window-in-another-process.patch` (commit `8ffe13ea24`, 2026-11-14). It's a Wine change, LGPL-2.1-or-later. Written for Edge WebView2, whose browser draws into a child of its host's window from its own process.
 
 **What it does:**
 - win32u gives a child window whose parent belongs to another process its own window surface, as a top-level window gets.
@@ -239,6 +258,10 @@ Upstream Wine since 11.0 (in our base) also added cross-process **OpenGL** prese
    - read `SOURCES.txt`/`Info.plist` (MetalSharp Wine 12.0, Wine 11.22, installed 2026-12-04, after run 11);
    - then read MetalSharp's published source: `launchers.c`/`process.c`, the history of `launchers.c`, patches 0021/0022/0035/0045/0060/0061/0077/0097, `docs/LICENSES.md`, and the release list with dates.
    - Confirmed `debugstr_w`'s 300-byte buffer in 11.23 `include/wine/debug.h`.
+9. **Fix round 2:**
+   - confirmed in our 11.23 tree that `wmic` (`wbemprox` `get_cmdline()`) and `ProcessCommandLineInformation` can't read another process's command line, and that `ProcessBasicInformation`, `NtReadVirtualMemory` and normalized process parameters are there;
+   - Step 0 now uses a PEB-reading `proclist.c`;
+   - checked `89e8f210ca`'s author and committer dates and Steam's original `launchers.c` entry at that commit.
 
 What I could **not** check:
 - which exact MetalSharp build run 11 used (it's no longer installed);
