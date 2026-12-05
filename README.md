@@ -66,16 +66,19 @@ MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`
 `build/local.sh` builds the same engine on a Mac (Apple silicon or Intel), so patches can be tried in minutes instead of waiting on CI. It uses the same pins, configure options, Gcenx patches and `patches/series` as CI (shared in `build/common.sh`), and builds x86_64 for macOS 14.0. Everything goes in `~/ferry-wine-build` (or `$FERRY_WINE_BUILD`): a MacPorts of its own, built from source without root (no password, nothing in `/opt/local`), Wine's source, the build, and the output. Homebrew is kept out of the build. It uses at most 4 build jobs (`JOBS`), and every step stops if free disk space falls below 8 GB.
 
 ```
-build/local.sh deps            # once, takes hours: MacPorts and the dependencies, from source
-build/local.sh build           # once: fetch and patch Wine, configure, build, install (about an hour)
-build/local.sh rebuild         # after changing patches/series or a patch: rebuilds only what changed
-build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's
+build/local.sh deps            # once, about 2½ hours: MacPorts and the dependencies, from source
+build/local.sh build           # once: fetch and patch Wine, configure, build, install (about 20 minutes)
+build/local.sh rebuild         # after changing patches/series or a patch: rebuilds only what changed (seconds to minutes)
+build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's (about 6 minutes)
 tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz
 ```
 
 Wine's source folder is a git repository whose tag `base` is Wine + Wine Staging + Gcenx's patches. `rebuild` builds base + `patches/series` in a scratch index and checks it out, so only files whose contents change are rewritten. If a patch touches `configure.ac` or `server/protocol.def`, it reruns autoreconf/configure or `tools/make_requests`, as Wine Staging does. Nothing from the local build is published.
 
-On Apple silicon, MacPorts builds everything for x86_64 (`build_arch x86_64`, Gcenx's setup) and Wine is built with `clang -arch x86_64 … --build=x86_64-apple-darwin`, which is what MacPorts itself does for this port there. If the Command Line Tools are older than the macOS release (e.g. version 26 on macOS 27), MacPorts would refuse to build at all. In this private MacPorts that check is turned into a warning, but updating the Command Line Tools is better.
+On Apple silicon, MacPorts itself is built universal and run through Rosetta with `build_arch x86_64` (Gcenx's setup, and the mode MacPorts supports for x86_64 builds there). So every dependency is built as on an Intel Mac: configure scripts that pick assembly by CPU, such as nettle's and GMP's, would otherwise choose arm64 code. Wine is built natively with `clang -arch x86_64 … --build=x86_64-apple-darwin`, which is what MacPorts does for this port there. Two local-only adjustments, both in `build/local.sh`:
+
+- If the Command Line Tools are older than the macOS release (e.g. version 26 on macOS 27), MacPorts would refuse to build at all. In this private MacPorts that check is turned into a warning, but updating the Command Line Tools is better.
+- Gcenx's `libinotify` port stops it using `fdclosedir` (macOS 26.4+, newer than the 14.0 target) only on macOS 26. The local copy of the overlay applies the same fix on later releases too.
 
 ## Third-party software in the archive
 

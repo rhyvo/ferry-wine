@@ -26,10 +26,16 @@ SRC=$LB/wine
 STAGING=$LB/wine-staging
 BUILD=$LB/wine-build
 INSTALL=$LB/install
-JOBS=${JOBS:-4}
+JOBS=${JOBS:-4}; (( JOBS <= 4 )) || JOBS=4   # at most 4 build jobs (8 GB of memory)
 MIN_FREE_GB=8
 SPACE_LOG=$LB/space.log
-AS=                                  # MacPorts here is the user's own: no sudo
+# MacPorts here is the user's own: no sudo. On Apple silicon it is universal and every port
+# command runs through Rosetta (arch -x86_64), so each build sees an x86_64 Mac: configure scripts
+# that pick assembly by host CPU (nettle, gmp…) would otherwise choose arm64 code. With build_arch
+# x86_64, MacPorts stays under Rosetta instead of re-running itself natively.
+AS=
+BASE_ARCHS=()
+if [[ "$(uname -m)" == arm64 ]]; then AS="arch -x86_64"; BASE_ARCHS=(-arch arm64 -arch x86_64); fi
 export GIT_CEILING_DIRECTORIES=$LB   # git must never see a parent folder as the Wine tree
 git_local() { git -C "$SRC" -c user.name=ferry-wine-local -c user.email=local@ferry-wine.invalid "$@"; }
 
@@ -76,14 +82,20 @@ cmd_deps() {
         rm -rf "$base"; mkdir -p "$base"
         curl -fsSL --retry 3 "https://github.com/macports/macports-base/releases/download/v$MACPORTS_VERSION/MacPorts-$MACPORTS_VERSION.tar.bz2" \
             | tar -xj -C "$base" --strip-components 1
+        # Universal on Apple silicon (see AS above).
         (cd "$base" && ./configure --prefix="$MP" --with-no-root-privileges \
             --with-applications-dir="$MP/Applications" --with-frameworks-dir="$MP/Library/Frameworks" \
-            --without-startupitems && make -j"$JOBS" && make install)
+            --without-startupitems CFLAGS="-O2 ${BASE_ARCHS[*]:-}" LDFLAGS="${BASE_ARCHS[*]:-}" \
+            && make -j"$JOBS" && make install)
         rm -rf "$base"
         # x86_64 everywhere (Gcenx's setup for Apple silicon), all from source for macOS 14.0
         # (MacPorts' ready-made packages are for /opt/local), and the job limit.
         printf '%s\n' "build_arch x86_64" "macosx_deployment_target 14.0" \
             "buildfromsource always" "buildmakejobs $JOBS" >> "$conf"
+    fi
+    local archs; archs=" $(lipo -archs "$MP/libexec/macports/bin/tclsh8.6") "
+    if [[ -n "$AS" && ( "$archs" != *" arm64 "* || "$archs" != *" x86_64 "* ) ]]; then
+        die "$MP isn't universal (${archs# }): remove it and run deps again"
     fi
     # MacPorts refuses to build anything when the Command Line Tools are older than the macOS
     # release (e.g. CLT 26 on macOS 27), though they build these ports fine. In this private
@@ -91,6 +103,9 @@ cmd_deps() {
     perl -0pi -e 's/ui_error( "The installed version of the Command Line Tools for Xcode[^\n]*\n)\s*return 1\n/ui_warn$1/' \
         "$MP/libexec/macports/lib/port1.0/portutil.tcl"
     grep -q macports-wine "$MP/etc/macports/sources.conf" || macports_add_overlay "$MP" "$LB/macports-wine"
+    # Gcenx's libinotify port stops it using fdclosedir (macOS 26.4+, newer than the 14.0 target)
+    # only on macOS 26 (Darwin 25); newer macOS needs the same.
+    sed -i '' 's/if {\${os.major} == 25}/if {${os.major} >= 25}/' "$LB/macports-wine/devel/libinotify/Portfile"
     guarded "dependencies" macports_install_deps "$MP"
 }
 
