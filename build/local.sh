@@ -111,12 +111,15 @@ cmd_deps() {
 
 # apply_series: moves the Wine tree to base + patches/series. The new tree is built in a scratch
 # index, then checked out from the current one, so only files whose contents change are rewritten
-# and make rebuilds only what they affect. refs/ferry/series records the series that is fully in
-# place, generated files included; it moves only after every step below has succeeded, so an
-# interrupted or failed run is redone by the next one. A needed configure is remembered in
-# $NEEDS_CONFIGURE until configure has run.
+# and make rebuilds only what they affect. When the series is fully in place, generated files
+# included, refs/ferry/series records its patches-only commit and refs/ferry/head the commit HEAD
+# ends on. Both move only after every step below has succeeded, and nothing is skipped unless HEAD
+# is still on refs/ferry/head with a clean worktree. So a failed or interrupted run is redone (or
+# undone, if its patch was removed) by the next one. The Wine tree is managed by this script:
+# uncommitted changes in it are leftovers of an unfinished run and are discarded. A needed
+# configure is remembered in $NEEDS_CONFIGURE until configure has run.
 apply_series() {
-    local index=$LB/.series-index tree new old changed patch
+    local index=$LB/.series-index tree new old done_head changed patch
     rm -f "$index"
     GIT_INDEX_FILE=$index git_local read-tree base
     while IFS= read -r patch; do
@@ -127,8 +130,15 @@ apply_series() {
     tree=$(GIT_INDEX_FILE=$index git_local write-tree)
     rm -f "$index"
     old=$(git_local rev-parse -q --verify refs/ferry/series || git_local rev-parse base)
-    if [[ "$tree" == "$(git_local rev-parse "$old^{tree}")" ]]; then
+    done_head=$(git_local rev-parse -q --verify refs/ferry/head || git_local rev-parse base)
+    if [[ "$tree" == "$(git_local rev-parse "$old^{tree}")" && "$(git_local rev-parse HEAD)" == "$done_head" &&
+          -z "$(git_local status --porcelain)" ]]; then
         echo "    (patches/series unchanged)"; return 0
+    fi
+    if [[ -n "$(git_local status --porcelain)" ]]; then
+        echo "    (discarding the leftovers of an unfinished run)"
+        git_local reset -q --hard
+        git_local clean -fdq
     fi
     new=$(git_local commit-tree "$tree" -p base -m "patches/series")
     changed=$(git_local diff --name-only HEAD "$new")
@@ -153,6 +163,7 @@ apply_series() {
         git_local commit -q -m "generated files"
     fi
     git_local update-ref refs/ferry/series "$new"
+    git_local update-ref refs/ferry/head HEAD
 }
 
 cmd_build() {
