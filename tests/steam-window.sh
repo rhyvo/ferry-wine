@@ -113,9 +113,11 @@ if [[ -z "$id" ]]; then
 fi
 echo "==> Window $id is up after $SECONDS s"
 
-# Gives the page up to a minute to draw; stops as soon as it has.
+# Gives the page up to a minute to draw; stops as soon as it has. The first capture waits 15 s,
+# past Steam's loading screen (which has content too, but not the form).
 shot="$SHOTS/sign-in.png"
 result=; ok=0
+sleep 10
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12; do
     sleep 5
     result=$("$wincheck/wincheck" measure "$id" "$shot") || { result="window $id gone"; break; }
