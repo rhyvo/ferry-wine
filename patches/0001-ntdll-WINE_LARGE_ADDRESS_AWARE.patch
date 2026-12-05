@@ -1,0 +1,38 @@
+Subject: ntdll: Make 32-bit programs large address aware with WINE_LARGE_ADDRESS_AWARE=1.
+
+With WINE_LARGE_ADDRESS_AWARE=1 in the environment, a 32-bit main image is treated as if it had
+IMAGE_FILE_LARGE_ADDRESS_AWARE set, so under WoW64 it can use up to 4 GB instead of 2 GB.
+The same variable as Proton's patch of the same name.
+---
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3874,6 +3874,11 @@
+ /* enable use of a large address space when allowed by the application */
+ static void set_large_address_space(void)
+ {
++    /* WINE_LARGE_ADDRESS_AWARE=1: treat a 32-bit main image as large address aware, as Proton does */
++    const char *laa_env = getenv( "WINE_LARGE_ADDRESS_AWARE" );
++    BOOL large_address_aware = (main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) ||
++                               (laa_env && !strcmp( laa_env, "1" ));
++
+     if (is_machine_64bit( main_image_info.Machine )) return;
+ 
+     if (main_image_info.Machine == IMAGE_FILE_MACHINE_I386)
+@@ -3888,7 +3893,7 @@
+ 
+     if (is_win64)
+     {
+-        if (main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE)
++        if (large_address_aware)
+         {
+             user_space_wow_limit = limit_4g - 1;
+             /* block a bit of top memory: some apps break if the entire high 2G is available */
+@@ -3900,7 +3905,7 @@
+             set_mem_area_state( (void *)0x7fff0000, 0x10000, AREA_BLOCKED );
+         }
+     }
+-    else if (!(main_image_info.ImageCharacteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE))
++    else if (!large_address_aware)
+     {
+         reserve_area( (void *)limit_2g, host_addr_space_limit );
+         return;

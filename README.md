@@ -16,6 +16,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
 | `tests/smoke.sh` | Smoke test for a built archive. `tests/lib.sh` holds the helpers every engine test uses. |
+| `tests/laa.sh` | Tests `WINE_LARGE_ADDRESS_AWARE=1` (patch 0001), which lets a 32-bit program use up to 4 GB, with `tests/programs/laa.c`. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
 
 ## Releases
@@ -71,6 +72,8 @@ build/local.sh build           # once: fetch and patch Wine, configure, build, i
 build/local.sh rebuild         # after changing patches/series or a patch: rebuilds only what changed (seconds to minutes)
 build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's (about 6 minutes)
 tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/laa.exe tests/programs/laa.c
+tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ```
 
 Wine's source folder is a git repository whose tag `base` is Wine + Wine Staging + Gcenx's patches. `rebuild` builds base + `patches/series` in a scratch index and checks it out, so only files whose contents change are rewritten. If a patch touches `configure.ac` or `server/protocol.def`, it reruns autoreconf/configure or `tools/make_requests`, as Wine Staging does. Nothing from the local build is published.
