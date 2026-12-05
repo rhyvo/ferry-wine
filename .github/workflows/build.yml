@@ -29,20 +29,28 @@ jobs:
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
 
-      - name: Install MacPorts and Gcenx's macports-wine overlay
+      # MacPorts with the dependencies takes ~90 minutes to build, so /opt/local is cached as a tar
+      # (sudo keeps root ownership), keyed on the MacPorts release, the macports-wine commit and
+      # build/macports.sh. Caches saved on main are visible to tag runs.
+      - name: Work out the MacPorts cache key
+        id: mpkey
         run: |
           mp=$(gh release view -R macports/macports-base --json tagName -q .tagName)
-          mp=${mp#v}
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/MacPorts.pkg" \
-            "https://github.com/macports/macports-base/releases/download/v$mp/MacPorts-$mp-15-Sequoia.pkg"
-          sudo installer -pkg "$RUNNER_TEMP/MacPorts.pkg" -target /
-          sudo git clone --depth 1 https://github.com/Gcenx/macports-wine /opt/macports-wine
-          echo "macports-wine at $(git -C /opt/macports-wine rev-parse HEAD)"
-          conf=/opt/local/etc/macports/sources.conf
-          { echo "file:///opt/macports-wine"; cat "$conf"; } | sudo tee "$conf.new" >/dev/null
-          sudo mv "$conf.new" "$conf"
-          sudo /opt/local/bin/port -N selfupdate
-          (cd /opt/macports-wine && sudo /opt/local/bin/portindex)
+          overlay=$(git ls-remote https://github.com/Gcenx/macports-wine HEAD | cut -f1)
+          echo "MACPORTS_VERSION=${mp#v}" >> "$GITHUB_ENV"
+          echo "MACPORTS_WINE_COMMIT=$overlay" >> "$GITHUB_ENV"
+          echo "key=macports-${mp#v}-${overlay:0:12}-${{ hashFiles('build/macports.sh') }}" >> "$GITHUB_OUTPUT"
+
+      - name: Restore MacPorts
+        id: mpcache
+        uses: actions/cache/restore@v4
+        with:
+          key: ${{ steps.mpkey.outputs.key }}
+          path: ${{ runner.temp }}/macports.tar
+
+      - name: Unpack MacPorts
+        if: steps.mpcache.outputs.cache-hit == 'true'
+        run: sudo tar -xpf "$RUNNER_TEMP/macports.tar" -C / && rm "$RUNNER_TEMP/macports.tar"
 
       - name: Hide Homebrew's headers and libraries from the build
         run: |
@@ -50,21 +58,30 @@ jobs:
             if [[ -e /usr/local/$d ]]; then sudo mv /usr/local/$d /usr/local/$d.hidden; fi
           done
 
-      - name: Install build dependencies (wine-staging +gstreamer's)
+      - name: Install MacPorts and the build dependencies (wine-staging +gstreamer's)
+        if: steps.mpcache.outputs.cache-hit != 'true'
+        run: build/macports.sh
+
+      - name: Pack MacPorts for the cache
+        if: steps.mpcache.outputs.cache-hit != 'true'
+        run: |
+          sudo tar -cf "$RUNNER_TEMP/macports.tar" -C / \
+            --exclude opt/local/var/macports/distfiles --exclude opt/local/var/macports/build \
+            --exclude opt/local/var/macports/logs opt/local opt/macports-wine
+          sudo chown "$USER" "$RUNNER_TEMP/macports.tar"
+          ls -lh "$RUNNER_TEMP/macports.tar"
+
+      - name: Save MacPorts
+        if: steps.mpcache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: ${{ steps.mpkey.outputs.key }}
+          path: ${{ runner.temp }}/macports.tar
+
+      - name: List the installed MacPorts versions
         id: deps
         run: |
-          port="sudo /opt/local/bin/port -N"
-          runtime="gnutls freetype gettext-runtime libinotify libpcap libsdl2 vulkan-loader MoltenVK"
-          $port install bison gettext pkgconfig autoconf xz llvm-mingw gstreamer.framework $runtime
-          # Everything that goes into the archive must run on macOS 14.0, Ferry's minimum. MacPorts'
-          # ready-made packages for Sequoia need 15.0, so rebuild the libraries Wine uses, and what
-          # they need at run time, from source for 14.0. Build-only tools stay as packages.
-          echo "macosx_deployment_target 14.0" | sudo tee -a /opt/local/etc/macports/macports.conf
-          # rdeps also lists test-only dependencies; keep the ones that are actually installed.
-          active=$(/opt/local/bin/port -q echo active | awk '{print $1}')
-          libs=$(/opt/local/bin/port -q rdeps --no-build $runtime | tr -d ' ' | grep -xF "$active" || true)
-          echo "Rebuilding from source:" $runtime $libs
-          $port -s -n upgrade --force $(printf '%s\n' $runtime $libs | sort -u)
+          rm -f "$RUNNER_TEMP/macports.tar"
           /opt/local/bin/port -q installed active | tee "$RUNNER_TEMP/ports.txt"
           echo "hash=$(shasum -a 256 "$RUNNER_TEMP/ports.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 

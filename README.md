@@ -9,6 +9,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `VERSION` | The Wine Staging version the engine builds on. |
 | `build/upstream-patches/` | The macOS fixes Gcenx's `wine-staging` recipe applies on top of Wine Staging. They are part of the base build, not Ferry's own fixes. |
 | `patches/series` | Ferry's patches, one file name per line, applied in order after Wine Staging. Each patch lives in `patches/`. |
+| `build/macports.sh` | Installs MacPorts, Gcenx's overlay and the build's dependencies (CI). |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
 | `tests/smoke.sh` | Smoke test for a built archive. `tests/lib.sh` holds the helpers every engine test uses. |
