@@ -2,10 +2,10 @@
 # Builds Wine Staging at VERSION, plus patches/series, for macOS x86_64 with both 32- and
 # 64-bit Windows parts (Wine's WoW64 mode), then installs it into $WORK/install.
 #
-# It follows Gcenx's MacPorts recipe (github.com/Gcenx/macports-wine, emulators/wine-devel,
-# subport wine-staging, default variant +gstreamer) and the configure options of his
-# macOS_Wine_builds releases, so it builds what Ferry's Wine Staging runtime already is.
-# Needs MacPorts at $MACPORTS_PREFIX with the ports installed by .github/workflows/build.yml.
+# The configure options and environment are those of Gcenx's MacPorts recipe: emulators/wine-devel
+# at the macports-wine commit pinned in build/pins.env, subport wine-staging, default variant
+# +gstreamer. The few deliberate differences (outside MacPorts) are listed in README.md.
+# Needs MacPorts at $MACPORTS_PREFIX with the ports installed by build/macports.sh.
 #
 # Usage: build/build.sh            (then build/package.sh <tag>)
 # Env:   WORK (default $RUNNER_TEMP/ferry-wine-work), MACPORTS_PREFIX (default /opt/local), JOBS
@@ -56,25 +56,27 @@ echo "==> Configuring"
 GST_PKGCONFIG=$MP/Library/Frameworks/GStreamer.framework/Commands/pkg-config
 [[ -x "$GST_PKGCONFIG" ]] || { echo "No $GST_PKGCONFIG (MacPorts port gstreamer.framework)" >&2; exit 1; }
 cd "$SRC"
-# Gcenx's Portfile: deployment target 14.0 on macOS 15+ (also Ferry's minimum), -O2 for both
-# sides, no -L in the cross flags, and Wine's own install-sh.
+# As the Portfile: deployment target 14.0 on macOS 15+ (also Ferry's minimum), -O2 for both
+# sides, MacPorts' header padding. MacPorts passes its include and library folders to the compiler
+# itself; here they go in CPPFLAGS/LDFLAGS, which Wine uses for the Mac side only (not mingw).
 export MACOSX_DEPLOYMENT_TARGET=14.0
 export CC=clang CXX=clang++
 export CFLAGS="-O2" CROSSCFLAGS="-O2"
 export CPPFLAGS="-I$MP/include"
 export LDFLAGS="-L$MP/lib -Wl,-headerpad_max_install_names"
+# Option list: configure.args.x86_64, configure.args, configure.args-append, then +gstreamer's
+# replacements (--with-ffmpeg, --with-gstreamer), in the Portfile's order.
 ./configure \
     --prefix="$INSTALL" \
-    --build=x86_64-apple-darwin \
     --enable-archs=i386,x86_64 \
-    --disable-tests \
-    --disable-winebth_sys \
+    --enable-win64 \
     --without-alsa \
     --without-capi \
     --with-coreaudio \
     --with-cups \
     --without-dbus \
     --with-ffmpeg \
+    --without-fontconfig \
     --with-freetype \
     --with-gettext \
     --without-gettextpo \
@@ -98,10 +100,11 @@ export LDFLAGS="-L$MP/lib -Wl,-headerpad_max_install_names"
     --without-udev \
     --without-usb \
     --without-v4l2 \
-    --without-va \
     --with-vulkan \
     --without-wayland \
     --without-x \
+    --disable-tests \
+    --disable-winebth_sys \
     INSTALL="$SRC/tools/install-sh -c" \
     FFMPEG_CFLAGS="$("$GST_PKGCONFIG" --cflags libavutil libavformat libavcodec)" \
     FFMPEG_LIBS="$("$GST_PKGCONFIG" --libs libavutil libavformat libavcodec)" \

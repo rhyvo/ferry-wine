@@ -73,6 +73,7 @@ bundle() {
     if [[ ! -e "$LIB/$realname" ]]; then
         cp "$real" "$LIB/$realname"
         chmod u+w "$LIB/$realname"
+        bundled_src+=("$real")
         if [[ "$(lipo -archs "$LIB/$realname")" != x86_64 ]]; then
             lipo -thin x86_64 "$LIB/$realname" -output "$LIB/$realname"
         fi
@@ -85,6 +86,8 @@ bundle() {
     fi
     [[ "$name" == "$realname" ]] || ln -s "$realname" "$LIB/$name"
 }
+
+bundled_src=()
 
 echo "==> Libraries Wine links"
 wine_bins=()
@@ -119,6 +122,74 @@ ditto "$GST" "$LIB/GStreamer.framework"
 rm -rf "$LIB/GStreamer.framework/Headers" "$LIB/GStreamer.framework/Versions/1.0/Headers" \
     "$LIB/GStreamer.framework/Versions/1.0/include" "$LIB/GStreamer.framework/Versions/1.0/lib/pkgconfig"
 find "$LIB/GStreamer.framework/" \( -name '*.a' -o -name '*.la' \) -delete
+
+echo "==> Third-party licences (share/doc/third-party)"
+# Each MacPorts port a bundled library comes from gets its source's licence files, taken from
+# the port's own distfile at the installed version; the build fails if a port has none.
+TP="$DEST/share/doc/third-party"
+mkdir -p "$TP"
+index="$TP/README.txt"
+cat > "$index" <<EOF
+Third-party software in Ferry Wine $TAG, besides Wine and Wine Staging (share/doc/wine).
+Each folder holds the licence files from that project's source. MacPorts ports are at the
+versions of the MacPorts ports tree used for this build (macports-base $(port version | awk '{print $2}'),
+Gcenx's macports-wine overlay $(sed -n 's/^MACPORTS_WINE_COMMIT=//p' "$ROOT/build/pins.env")); their sources are the
+ports' distfiles, available from the projects below or from distfiles.macports.org.
+
+EOF
+licence_files() {  # licence_files <folder>: licence-like files near the top of a source tree
+    find "$1" -maxdepth 3 -type f \( -iname 'COPYING*' -o -iname 'LICENSE*' -o -iname 'LICENCE*' \
+        -o -iname 'COPYRIGHT*' -o -iname 'NOTICE*' -o -name 'FTL.TXT' -o -name 'GPLv2.TXT' \) -size -512k
+}
+ports=$(for f in "${bundled_src[@]}"; do
+    owner=$(port provides "$f" | sed -n 's/.* is provided by: //p')
+    [[ -n "$owner" ]] || die "no MacPorts port provides $f"
+    echo "$owner"
+done | sort -u)
+for p in $ports; do
+    sudo port -q extract "$p" >/dev/null
+    work=$(port work "$p")
+    n=0
+    while IFS= read -r f; do
+        rel=${f#"$work"/}
+        mkdir -p "$TP/$p/$(dirname "$rel")"
+        cp "$f" "$TP/$p/$rel"
+        n=$((n + 1))
+    done < <(licence_files "$work")
+    sudo port -q clean --work "$p" >/dev/null
+    [[ $n -gt 0 ]] || die "no licence files found in the source of MacPorts port $p"
+    port info --line --version --revision --license --homepage "$p" \
+        | awk -F'\t' -v p="$p" '{printf "%s %s_%s\n  licence: %s\n  source: MacPorts port %s; %s\n\n", p, $1, $2, $3, p, $4}' >> "$index"
+    echo "    $p ($n files)"
+done
+
+gst_version=$(port info --line --version gstreamer.framework)
+mkdir -p "$TP/GStreamer.framework" "$TP/wine-mono" "$TP/wine-gecko"
+curl -fsSL --retry 3 -o "$TP/GStreamer.framework/LICENSE" \
+    "https://raw.githubusercontent.com/Sikarugir-App/gstreamer/$gst_version/LICENSE"
+curl -fsSL --retry 3 -o "$TP/wine-mono/COPYING" \
+    "https://raw.githubusercontent.com/madewokherd/wine-mono/wine-mono-$mono/COPYING"
+curl -fsSL --retry 3 -o "$TP/wine-gecko/LICENSE" \
+    "https://gitlab.winehq.org/wine/wine-gecko/-/raw/wine-gecko-$gecko/LICENSE"
+curl -fsSL --retry 3 -o "$TP/wine-gecko/license.html" \
+    "https://gitlab.winehq.org/wine/wine-gecko/-/raw/wine-gecko-$gecko/toolkit/content/license.html"
+cat >> "$index" <<EOF
+GStreamer.framework $gst_version (lib/GStreamer.framework)
+  licence: GStreamer is LGPL-2.1-or-later. The framework also carries GStreamer plugins and the
+  libraries they use (GLib, FFmpeg's libav*, and others), each under its own licence (LGPL, MIT,
+  BSD, and GPL for some plugins).
+  source: github.com/Sikarugir-App/gstreamer, tag $gst_version (the GStreamer monorepo; built with
+  GStreamer's cerbero recipes), as packaged by Gcenx's MacPorts port gstreamer.framework.
+
+Wine Mono $mono (share/wine/mono)
+  licence: see wine-mono/COPYING (MIT, LGPL, GPL with exceptions, MS-PL, zlib by component).
+  source: dl.winehq.org/wine/wine-mono/$mono/ and github.com/madewokherd/wine-mono, tag wine-mono-$mono.
+
+Wine Gecko $gecko (share/wine/gecko)
+  licence: MPL-2.0 and others; see wine-gecko/license.html.
+  source: dl.winehq.org/wine/wine-gecko/$gecko/ and gitlab.winehq.org/wine/wine-gecko, tag wine-gecko-$gecko.
+EOF
+cat "$index"
 
 echo "==> Rpaths"
 rpaths_of() { otool -arch x86_64 -l "$1" | awk '/cmd LC_RPATH/{getline; getline; print $2}'; }
