@@ -7,156 +7,242 @@ Sources read (nothing was built or run):
 - **CodeWeavers' open-source Wine (CrossOver 26.3 source)**: `crossover-sources-26.3.0.tar.gz` from CodeWeavers' public source directory. Its Wine tree reports **Wine 11.0** (`VERSION`): Wine 11.0 plus CodeWeavers' changes. Below it is called "the 26.3 source".
 - **Upstream Wine 11.0** (tag `wine-11.0`), used to separate CodeWeavers' own changes from upstream code.
 - **Our base**: Wine 11.23 + Staging, `git show base:<path>` in `~/ferry-wine-build/wine`, checked against upstream `wine-11.23`.
+- **MetalSharp Wine**:
+  - the installed x86_64 bundle, `~/Library/Application Support/Ferry/Runtimes/x64/MetalSharp-Wine-x86_64.app` (read with `strings` only);
+  - its published source, github.com/metalsharp/MetalSharp-Wine: branch `source/wine-x86_64` and `patches/wine-x86_64/`.
+- **Earlier Steam tests on this Mac**: `~/Claude/ferry-steam-intel-test/results.txt` (2026-12-03/04).
 - **Chromium** (`main`), to see how CEF puts pixels on a window. Steam's CEF is older than `main`, but the paths below have existed for years.
 
 ## Summary
 
-1. **Why it's black.** Ferry starts Steam with `-cef-disable-gpu -cef-disable-gpu-compositing`, so CEF composites in software. Chromium's display compositor runs in a separate *GPU process* even then. Unless the window is marked translucent, that process draws each frame with `GetDC(hwnd)` + `BitBlt` onto a window owned by the *browser* process (Chromium `SoftwareOutputDeviceWinDirect::EndPaintDelegated`).
-   - In Wine, `update_visible_region()` (`dlls/win32u/dce.c`) looks up the top-level window's surface. For a window of another process (`WND_OTHER_PROCESS`), it finds none and calls `user_driver->pGetDC`.
-   - winex11 implements `pGetDC` and draws straight to the X window, which every process can reach. That's why the same flags work on Linux.
-   - winemac has no `pGetDC`, so the frame goes nowhere and the window stays black.
-   - This is the same in our 11.23 tree and in the 26.3 source.
-2. **The 26.3 source has one cross-process display change: change 23950** (marked `CX HACK 23950`). It's a shared-memory window surface for a window **whose parent belongs to another process**. The child's process draws into a shared section, and the parent's process copies it into its own window. It covers cross-process *child windows*. It does **not** cover a process drawing with `GetDC` onto a window it doesn't own, which is the path above. **So 23950 alone very likely does not fix Steam with Ferry's flags.**
-3. Nothing else in the window path of the 26.3 source applies:
-   - no `steamwebhelper`/CEF command-line change anywhere in its Wine tree;
-   - the D3DMetal client-surface glue needs a Cocoa window in the same process, and D3DMetal is Apple-silicon only;
-   - the rest are app-specific hacks (Quicken, Marvel Rivals, Helldivers 2, Edit menu, and so on).
+1. **Why it's black (high confidence, from source).**
+   - Ferry starts Steam with `-cef-disable-gpu -cef-disable-gpu-compositing`, so CEF composites in software.
+   - Chromium's display compositor still runs in a separate *GPU process*. Unless the window is marked translucent, that process draws each frame with `GetDC(hwnd)` + `BitBlt` onto a window owned by the *browser* process (Chromium `SoftwareOutputDeviceWinDirect::EndPaintDelegated`).
+   - In Wine, `update_visible_region()` (`dlls/win32u/dce.c` ~874–903 in 11.23) looks up the top-level window's surface. For a window of another process (`WND_OTHER_PROCESS`), it finds none and calls `user_driver->pGetDC`.
+   - winemac has no `pGetDC`, so the frame goes nowhere.
+   - winex11 has one (`X11DRV_GetDC`, which points the DC at the X window, an object any process can draw to). That would explain why this path can work on Linux. I didn't test Linux, so take that as a reading of the code, not a fact.
+   - MetalSharp's authors reached the same conclusion independently: "the separate GPU process can't draw into the browser's windows here, which stay blank" (their commit 89e8f210ca).
+2. **MetalSharp Wine draws Steam with the same Ferry flags** (run 11: dark 0%, 103 colours). Its x86_64 Wine has a Steam-specific rule in `kernelbase` `CreateProcessInternalW`. For `steamwebhelper.exe` under `\Steam\bin\cef\`, browser process only (no `--type=`), it appends **`--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`**. The commit that added `--single-process` is titled "show Steam CEF login with single-process webhelper". With `--single-process`, browser, renderer and compositor are one process, so the cross-process GetDC problem above never arises.
+3. **Ferry's own earlier tries of these flags (runs 20–23) stayed black, but very likely never ran.**
+   - They put the flags in a replacement `steamwebhelper.exe` (a "shim") with `--in-process-gpu` or `--disable-gpu --single-process`.
+   - After every run, `steamwebhelper.exe` was 7,515,288 bytes. That's the size class of the real helper; a launcher wrapper like MetalSharp's is 17,408 bytes. The likeliest reading is that Steam restored its own file before starting it.
+   - Nobody recorded the helper's command line, so this is unproven. Step 0 below settles it.
+   - An injection inside Wine's `CreateProcess` doesn't have this weakness. It changes whatever exe Steam starts, so Steam restoring the file can't undo it.
+4. **CodeWeavers' 26.3 source doesn't contain the fix.** Its only cross-process display change, 23950, covers child windows whose parent is in another process, not the GetDC path. Nothing in its Wine tree mentions `steamwebhelper` or CEF.
+   - MetalSharp ported 23950 (their patch 0021, 2026-11-01) and reverted it five days later (0035). They later replaced it with a Mac-native remote-layer path for cross-process children (0061).
+5. **Upstream 11.23** shows another process's Metal/Vulkan rendering in *top-level* windows via `CALayerHost` (since Wine 11.11). It stops at `FIXME("Cross-process child window Metal swapchains are not implemented")` (`dlls/winemac.drv/window.c` ~1194). That path only matters with CEF's GPU on.
 
-   How the commercial product gets Steam's content on screen on Intel isn't explained by its open-source Wine. It may be launch settings in the closed app, which we don't look at.
-4. **Upstream 11.23 already has part of what the 26.3 source (Wine 11.0) lacks.** Since 2026-06-01, winemac lets another process's Metal/Vulkan rendering show in a *top-level* window through `CAContext`/`CALayerHost`. For a cross-process *child* window it stops at `FIXME("Cross-process child window Metal swapchains are not implemented")`. That matters only when CEF's GPU is on.
+**Ranked plan for Task 4** (after Step 0):
 
-**Recommended order for Task 4:**
-
-| Rank | Change | Where from | Size | Likelihood it fixes the sign-in window |
+| Rank | Change | Where from | Size | Likelihood it shows the sign-in window |
 |---|---|---|---|---|
-| 1 | Append `--in-process-gpu` to `steamwebhelper.exe`'s browser-process command line, so the compositor draws from the process that owns the window | Our own (the same technique Proton uses for other CEF apps) | ~30 lines, 1 file | **Medium (about 60%)** |
-| 2 | Cross-process GDI "remote surface": a DC on another process's window draws into shared memory; the owner blits it in | Our own, reusing the receiving half of 23950 | ~250–350 lines, 6 files + server | Medium-high *if* the diagnostic confirms the GetDC path; more work and more risk |
-| 3 | Port 23950 as-is (cross-process child windows painted with GDI) | CodeWeavers' open-source Wine (CrossOver 26.3 source), LGPL | ~260 lines, 6 files + server | **Low** on its own; needed only if the diagnostic shows a cross-process child window |
-| 4 | Cross-process *child* Metal swapchains in winemac (extend upstream's `CALayerHost` path) | Our own | ~150–250 lines, winemac (C + Objective-C) | Only for the GPU path; not needed with Ferry's flags |
+| 1 | Steam launcher rule in `kernelbase`: steamwebhelper's browser process gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox` | Ported from MetalSharp Wine's `dlls/kernelbase/launchers.c` (LGPL-2.1-or-later) | ~100 lines, `kernelbase/process.c` (+ a small new `launchers.c` if kept separate) | **About 70%** |
+| 2 | Same rule, `--in-process-gpu` variant (keeps `--disable-gpu --disable-gpu-compositing`), picked by an env switch for A/B | Same patch | +5 lines | **About 45%** on its own; MetalSharp uses it for Battle.net, EA, Rockstar and Ubisoft but chose `--single-process` for Steam |
+| 3 | Cross-process child windows draw through a remote `CALayer` (win32u gives the child its own surface; winemac exports it with `CAContext`; the top-level's process hosts it with `CALayerHost`) | MetalSharp Wine patch 0061 (LGPL-2.1-or-later, Wine change) | ~350 lines, 7 files | **Low for Steam** (single-process Steam has no cross-process windows); needed only if Step 0 shows one |
+| 4 | Our own cross-process GDI surface for `GetDC` on another process's window | Our own, reusing 23950's receiving half | ~250–350 lines, 6 files + server | Fallback only, if Steam must stay multi-process |
+| 5 | 23950 as-is | CodeWeavers' open-source Wine (CrossOver 26.3 source), LGPL | ~260 lines, 6 files + server | **Very low**; MetalSharp ported and reverted it |
+| 6 | Cross-process child Metal swapchains | Our own | ~150–250 lines, winemac | GPU path only; not with Ferry's flags |
 
-**Confidence overall: moderate.** The Wine side is certain from the source: cross-process `GetDC` drawing is a no-op in winemac, and 23950 doesn't cover it. The Steam side is inferred, not observed. I couldn't run Steam, so I haven't confirmed which process owns the sign-in window, or that Steam's CEF uses windowed (not off-screen) rendering. Task 4 should run the 10-minute diagnostic in Step 0 before writing any patch.
+**Confidence overall: moderate-to-good.**
+- The Wine side is certain from source.
+- MetalSharp is the strongest lead. It's the only Mac Wine seen drawing Steam on this Mac with Ferry's flags, its Steam-specific change is small and readable, and its own history says that change is what made the login show.
+- What keeps Candidate 1 at about 70%:
+  1. **The working build isn't on disk any more.** Run 11 used a build labelled "Wine 11.17". The installed bundle was replaced on 2026-12-04 17:10 with MetalSharp Wine 12.0 (Wine 11.22). Ferry installs MetalSharp's newest release, so on 2026-12-03 that was most likely v11.12 (2026-12-01). The Steam rule went in on 2026-11-12/13, so every release from v6.5/v7.0 (2026-11-13/15) on has it. Task 4 must still confirm the rule fires (Step 0a).
+  2. **MetalSharp differs from our base in other ways too** (msync, Proton-style per-game rules, its own winemac patches). One of those might matter as well.
+  3. **`--single-process` isn't a supported Chromium mode.** MetalSharp ships it for Steam, but it may hang or crash some Steam pages.
 
-## Task 4, Step 0: confirm the path before patching (no engine change)
+## Earlier runs (results.txt), in short
 
-Run the 2026-12-04 recipe on the Task 2 build, wait for the black "Sign in to Steam" window, and record:
+| Run | Engine | Extra | Result |
+|---|---|---|---|
+| 01–06 | Wine Staging | Ferry flags; also `-cef-disable-occlusion`, `-cef-force-opaque-backgrounds`, `-cef-disable-browser-underlays`, no flags | dark 100%, 1 colour |
+| 11 | MetalSharp x86_64 ("Wine 11.17") | Ferry flags | **dark 0%, 103 colours** |
+| 20, 23 | Staging + shim | `FERRY_WEBHELPER_FLAGS=--in-process-gpu` (23 adds `-noverifyfiles`) | dark 100%; helper 7,515,288 bytes after the run |
+| 21, 22 | Staging + shim | `--disable-gpu --single-process` (22 adds `-noverifyfiles`) | dark 100%; helper 7,515,288 bytes after the run |
+| 24 | Staging + padded shim | `--disable-gpu --single-process` | no sign-in window at all (inconclusive) |
+| 25 | Staging, virtual desktop | Ferry flags | dark 100% |
 
-1. **Process command lines.** Run with `WINEDEBUG=+process` and grep the log for `steamwebhelper`. `CreateProcessInternalW` traces `app … cmdline …`. Check:
-   - Is there a `--type=gpu-process` child? (Expected yes. If not, CEF is already in-process and Candidate 1 can't help.)
-   - Do Ferry's flags arrive as `--disable-gpu --disable-gpu-compositing`?
-2. **Window list.** A tiny mingw test program, built like `tests/programs/laa.c` (`tests/programs/winlist.c`, ~60 lines), walks `EnumWindows` + `EnumChildWindows`. For every window it prints: `hwnd`, class, title, `GetWindowThreadProcessId` pid, parent, owner, `WS_CHILD`, `WS_EX_LAYERED`, and `GetPropW(hwnd, L"Chromium.WindowTranslucent")` (Chromium's `ui::kWindowTranslucent`; the switch to the layered proxy path). Match pids to the command lines from item 1. How to read it:
-   - Sign-in window owned by the browser `steamwebhelper` process, no child from another pid, not translucent → **the GetDC path (Candidate 1, then 2).**
-   - A visible child window whose pid differs from its parent's pid (e.g. class `Intermediate D3D Window`) → cross-process child (**Candidate 3**, or **4** if it's drawn with Vulkan).
-   - Window translucent/layered → the browser process draws it itself with `UpdateLayeredWindow`. That should already work, and the black has another cause; stop and report.
-3. **Cheap try without a patch:** add `-cef-in-process-gpu` to Steam's arguments. If Steam passes it through to CEF as `--in-process-gpu` (check with item 1), this tests Candidate 1 without a build. I haven't verified that Steam supports this flag.
+In every run the "Sign in to Steam" window is a 700×440 on-screen Mac window, i.e. a top-level Wine window with its own Cocoa window. MetalSharp's layout is the same. Only the content differs.
 
-Also check that the prefix reports Windows 10, not Windows 11 22H2+. On 22H2+, Chromium switches its software output to a DXGI composition swap chain on a GPU-process child window (`SoftwareOutputDeviceWinSwapChain`, feature `RemoveRedirectionBitmap`). That needs DirectComposition, which Wine lacks.
+## Task 4, Step 0: confirm before patching (no engine change)
 
-## Candidate 1 (recommended first): `--in-process-gpu` for steamwebhelper.exe
+The goal is to see the real `steamwebhelper` command lines and window layout under both engines.
 
-**What it does.** Chromium's `--in-process-gpu` runs the GPU/display-compositor thread inside the browser process. That's the process that owns Steam's windows. `GetDC` + `BitBlt` then targets a window of the *same* process, which 11.23 already handles: `update_visible_region()` finds the top-level's `win->surface`, and winemac shows it.
+**Full command lines.**
+- Wine's `TRACE( "app %s cmdline %s" )` in `CreateProcessInternalW` (11.23 `dlls/kernelbase/process.c:544`) can't be used. `debugstr_w` cuts its output at ~290 characters (`include/wine/debug.h`, `char buffer[300]`), and Steam's browser-process command line is longer.
+- Use one of these instead:
+  - **`wmic process get processid,commandline`** run in the same prefix while Steam is up (Wine's WMI `Win32_Process.CommandLine`). Check that it prints whole lines before relying on it.
+  - **A small test program**, `tests/programs/proclist.c`, built like `laa.c`. It walks `CreateToolhelp32Snapshot` processes, opens each, reads its command line with `NtQueryInformationProcess(ProcessCommandLineInformation)`, and prints it whole.
+  - **Candidate 1's own log** (below), which prints the full final command line in chunks.
+- Whichever is used must show the browser `steamwebhelper.exe` line (no `--type=`) in full. That's the check that settles runs 20–23.
 
-**Where.** `dlls/kernelbase/process.c`, `CreateProcessInternalW()`. Wine 11.23 has no per-exe argument list there, so it needs a small new block right after `app_name`/`tidy_cmdline` are worked out (before `create_process_params()`):
+**Window layout.** `tests/programs/winlist.c` (~60 lines) walks `EnumWindows` + `EnumChildWindows`. For each window it prints: `hwnd`, class, title, owner pid, parent, `WS_CHILD`, `WS_EX_LAYERED`, and `GetPropW(hwnd, L"Chromium.WindowTranslucent")`.
 
-- if the image's file name is `steamwebhelper.exe` (case-insensitive, compare after the last `\`),
-- and the command line has neither `--type=` (only the browser process needs it; children get their own switches) nor `--in-process-gpu` already,
-- then build a new command line = old + ` --in-process-gpu` and use it.
-- Log it with `FIXME`/`WARN` so it shows in Ferry's game log.
+**Step 0a: MetalSharp (the working engine).**
+- Install the newest MetalSharp x86_64 release (or, to match run 11, v11.12).
+- Run the recipe with `WINEDEBUG=warn+process` and grep the log for `appending launcher CEF arguments`. MetalSharp logs its rule with `WARN` on channel `process`; the appended string is short, so truncation doesn't matter.
+- Record the full steamwebhelper command lines, the window list, and whether the window draws.
+- Expected: the rule fires, the browser command line ends with `--single-process --no-sandbox`, there's no `--type=gpu-process` child, and the window draws.
+- If the rule *doesn't* fire and Steam still draws, the flags aren't MetalSharp's mechanism. Then Candidate 3 (remote-child layers) moves up, and the window list will show why.
 
-A switch (`WINE_STEAMWEBHELPER_ARGS` or a plain on/off env var) is optional. Keep it unconditional unless Task 4 finds a reason not to.
+**Step 0b: our Task 2 build.** Same captures. Expected: no `--single-process`/`--in-process-gpu` on the browser line, a `--type=gpu-process` child, and a black window.
 
-**Size and dependencies.** ~30 lines, one file. Nothing else depends on it.
+**Step 0c: cheap A/B on our build, no patch.** Add `-cef-single-process` and, separately, `-cef-in-process-gpu` to Steam's arguments. Use the full command lines to see whether Steam passes them to CEF; I haven't verified that Steam knows these flags. If one passes through and draws, it confirms the mechanism before any engine change. The engine patch is still the fix, because it doesn't depend on how Steam is launched.
 
-**Licence/credit.** Our own code. Proton's Wine (LGPL) uses the same idea for other CEF apps in `kernelbase/process.c` (e.g. `{L"Warhammer2.exe", L" --in-process-gpu"}`). The 26.3 source has no such entry.
+Also confirm the prefix reports Windows 10. On Windows 11 22H2+, Chromium's software output switches to a DXGI composition swap chain on a GPU-process child window (`SoftwareOutputDeviceWinSwapChain`, feature `RemoveRedirectionBitmap`). That needs DirectComposition, which Wine lacks.
 
-**Why it might not be enough.**
-- If Steam's CEF uses off-screen rendering into its own SDL window, the black window is something else. Step 0 would show this.
-- `--in-process-gpu` is a Chromium debug-ish switch. It's used in production by Proton for several apps, but Steam might crash or ignore it.
-- Steam restores `steamwebhelper.exe` but doesn't control how Wine starts it, so the hack survives Steam updates. That's why the change goes in the engine and not in a Steam setting.
+## Candidate 1 (recommended): the Steam launcher rule
 
-## Candidate 2: cross-process GDI drawing ("remote surface")
+**From:** MetalSharp Wine, `dlls/kernelbase/launchers.c` on branch `source/wine-x86_64`.
+- The file's header is LGPL-2.1-or-later, "for MetalSharp", from WineForge (whose launcher policy MetalSharp's x86_64 Wine carries). MetalSharp's `docs/LICENSES.md` states that its Wine changes are LGPL-2.1-or-later; only its own scripts and docs are AGPL-3.0.
+- Keep the file's copyright header verbatim if code is copied, and credit "MetalSharp Wine (WineForge launcher policy), LGPL-2.1-or-later" in the patch header.
+- Don't copy `share/metalsharp/steam/steamwebhelper-wrapper.c`. It's an on-disk wrapper (the shim approach, which Steam undoes) and has no licence header.
 
-Use this if Candidate 1 fails or isn't acceptable, and Step 0 shows the GetDC path. This is what winex11 gets for free from X, rebuilt with shared memory. It reuses the receiving half of 23950.
+**Relevant history** (`source/wine-x86_64`, `dlls/kernelbase/launchers.c`):
+- 2026-11-07 `89e8f210ca`: any CEF/Chrome/Edge browser process gets `--in-process-gpu`. Launcher-specific rules take precedence. At that time Steam's entry *blocked* command lines containing `--disable-gpu`, which Ferry's flags produce. So with Ferry's flags Steam got nothing from this.
+- 2026-11-12 `4dea4fc8f6` "show Steam CEF login with single-process webhelper": if the browser command line has `--disable-gpu` and no `--type=` or `--single-process`, append `--single-process`.
+- 2026-11-13 `68850f5bda` "force software rendering for Steam CEF": always append `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox` to the browser process. If `--single-process` is already there, append the rest unless all are present. Switches are matched as whole tokens (`command_line_has_switch_ci`, quote-aware).
 
-**Changes (all on our base 11.23):**
+**What to write (Ferry's version, our base 11.23):**
+- **Where:** `dlls/kernelbase/process.c`, `CreateProcessInternalW()`. Hook in right after `app_name`/`tidy_cmdline` are worked out and before `create_process_params()`, as MetalSharp does (their `process.c` ~651).
+- **Match**, all of these:
+  - the image name is `steamwebhelper.exe`;
+  - `app_name` *or* the command line contains `\Steam\bin\cef\` (or `/Steam/bin/cef/`), case-insensitive;
+  - the command line has no `--type=`. That skips renderer, GPU, utility and `--type=crashpad-handler` children, which take their settings from the browser.
+- **Append:** ` --disable-gpu --disable-gpu-compositing --single-process --no-sandbox`. Don't append a switch the line already has as a whole token: check `--single-process` first (no double-append), then each of the others. Use a quote-aware token match like MetalSharp's `command_line_has_switch_ci`, not a substring match.
+- **A/B switch:** environment variable `FERRY_STEAM_CEF`, read in the process that calls `CreateProcess` (steam.exe inherits Ferry's environment):
+  - unset or `single`: the default above;
+  - `inprocess`: ` --disable-gpu --disable-gpu-compositing --in-process-gpu --no-sandbox` (Candidate 2);
+  - `off`: no change.
+- **Log:** `WARN` on channel `process` with the rule chosen. Then print the *whole* resulting command line in chunks (loop `debugstr_wn( p, 200 )` over the string), so the log alone proves what CEF received.
+- **Allocation:** like MetalSharp's `append_process_args`, allocate the new command line and free the old one only if it wasn't the caller's `cmd_line`.
+- Optional: MetalSharp also patches `ntdll/unix/env.c` `build_initial_params()` for a browser started *directly* (not through `CreateProcess`). Steam starts its helper with `CreateProcess`, so skip that unless Step 0 shows otherwise.
 
-1. `dlls/win32u/dce.c`, `update_visible_region()` (11.23 line ~821). When no surface is found because `get_win_ptr( top_win ) == WND_OTHER_PROCESS` and the driver has no `pGetDC` (winemac), create or reuse a **remote surface**. It's a 32-bit DIB in an `NtCreateSection` section, sized to the DC window's rect. Store it on the `struct dce` and pass it to `set_visible_region()` instead of `NULL`. Drop it when the DCE is released or the window is resized.
-2. Its `flush` sends the dirty rect to the window's owner thread with `send_message_timeout( top_win, WM_WINE_FLUSHSHMSURFACE, … )`, the same way as 23950's `shm_surface_flush()`. Flush on `release_dc()` too: Chromium does GetDC → BitBlt → ReleaseDC per frame, and the surface isn't in the global flush list.
-3. Receiving side, ported from 23950 unchanged in substance:
-   - `struct flush_shm_surface_params` and `WM_WINE_FLUSHSHMSURFACE` in `include/ntuser.h`;
-   - packing in `dlls/win32u/message.c` (`unpack_message`/`pack_message` cases);
-   - the handler in `handle_internal_message()`, which calls `process_surface_message()`. That maps the section read-only, then `NtUserGetDCEx( hwnd, NULL, DCX_CLIPSIBLINGS )` + `NtGdiSetDIBitsToDeviceInternal`.
-4. `server/window.c`, `get_top_clipping_window()`: the 23950 one-line change, so that in the owner's process a DC on another process's child window resolves to the owner's top-level surface (see Candidate 3).
+**Size and dependencies:** about 100 lines (token matcher ~30, rule ~40, append and log ~30), one or two files. No dependency on any other candidate.
 
-**Size.** ~250–350 lines. Risks: the send timeout (500 ms in 23950) stalls the GPU process if the browser UI thread is busy; mapping a section per frame costs some speed (fine for a sign-in window); the clip region is ignored in 23950 (`shm_surface_set_clip` is a `FIXME`). This is the most general fix: every Chromium/CEF app with software compositing would show.
+**Why it should work on our base.** With `--single-process` there's no GPU process and no renderer process. All drawing to Steam's windows happens in the process that owns them. 11.23 already handles that: `update_visible_region()` finds the top-level's `win->surface`, and winemac shows it. MetalSharp (Wine 11.22-based) does the same with the same Ferry flags and draws.
 
-## Candidate 3: change 23950 as-is
+**Risks.**
+- `--single-process` is unsupported in Chromium: possible hangs or crashes on some Steam pages, and one crash takes the whole UI down. That's why Candidate 2 is wired in as an A/B switch.
+- `--no-sandbox` is what Ferry already asks for (`-no-cef-sandbox`).
 
-**From:** CodeWeavers' open-source Wine (CrossOver 26.3 source), Wine 11.0 base. All touched files carry the standard Wine LGPL 2.1+ header. Marker `CX HACK 23950`; their bug number, no further description in the source.
+## Candidate 2: the `--in-process-gpu` variant
 
-**What it does.** When a window's parent belongs to another process (e.g. a child created by a GPU process inside the browser's window), the child gets a shared-memory window surface instead of drawing nowhere:
+The same patch with `FERRY_STEAM_CEF=inprocess`. Only the compositor moves into the browser process; renderers stay separate, which is more stable than single-process. They send frames to the compositor through shared memory, not through windows, so they don't hit the GetDC problem.
+- MetalSharp gives exactly this pair (`--in-process-gpu --disable-gpu-compositing`) to Battle.net, whose login and main windows "stayed black" without it, and `--in-process-gpu` to EA, Rockstar and Ubisoft.
+- For Steam it chose `--single-process` instead, and its history doesn't say whether `--in-process-gpu` was tried for Steam.
+
+Try it in Task 4 as the second run. If both variants draw, prefer this one for stability.
+
+## Candidate 3: MetalSharp's remote-child layers (patch 0061)
+
+Use this only if Step 0 shows a window whose owner pid differs from its parent's pid, or if Step 0a shows MetalSharp draws without its Steam rule firing.
+
+**From:** MetalSharp Wine, `patches/wine-x86_64/0061-win32u-winemac.drv-a-child-window-in-another-process.patch` (commit `8ffe13ea24`, 2026-11-14). It's a Wine change, LGPL-2.1-or-later. Written for Edge WebView2, whose browser draws into a child of its host's window from its own process.
+
+**What it does:**
+- win32u gives a child window whose parent belongs to another process its own window surface, as a top-level window gets.
+- winemac flushes that surface into a `CALayer` exported through a remote `CAContext`, and tells the top-level window about every move, resize, show and hide (`WM_MACDRV_UPDATE_REMOTE_CHILD`).
+- The top-level's process hosts it with a `CALayerHost` at the child's place (`-[WineContentView setRemoteChildHost:frame:visible:]`, `WineRemoteChild`). The cursor is forwarded too.
+
+**Files:** `win32u/window.c` +20, `winemac.drv/cocoa_window.m` +123, `macdrv.h` +11, `macdrv_cocoa.h` +7, `mouse.c` +55, `surface.c` +49, `window.c` +85.
+
+It builds on the same upstream `CAContext`/`CALayerHost` code our 11.23 base already has, so it should port with small changes. It's the Mac-native successor to 23950, and it doesn't need 23950's server change.
+
+It covers GDI-painted cross-process *children*. It doesn't cover `GetDC` on another process's *top-level* window (Candidate 4), and it doesn't cover Metal swapchains on such children (the FIXME stays).
+
+## Candidate 4: our own cross-process GDI surface
+
+Only if Steam has to stay multi-process (both variants of Candidate 1 crash or misbehave).
+
+When `update_visible_region()` finds `top_win` is `WND_OTHER_PROCESS` and the driver has no `pGetDC`:
+- give the DC a shared-section "remote surface";
+- on flush or `release_dc()`, send `WM_WINE_FLUSHSHMSURFACE` to the owner thread;
+- the owner maps the section and blits into its own surface. That's 23950's `process_surface_message()`, plus its message plumbing and server change.
+
+About 250–350 lines.
+
+Risks:
+- a 500 ms send timeout can stall the GPU process if the browser UI thread is busy;
+- mapping a section per frame costs speed;
+- clipping is ignored in 23950's code.
+
+It's the most general fix (any multi-process Chromium app in software mode), but it's the most work, and nobody has shown it working on a Mac.
+
+## Candidate 5: CodeWeavers' change 23950 as-is
+
+**From:** CodeWeavers' open-source Wine (CrossOver 26.3 source), Wine 11.0 base. All touched files carry Wine's LGPL 2.1+ header. Marker `CX HACK 23950`; their bug number, no further description in the source.
+
+**What it does.** When a window's parent belongs to another process, the child gets a shared-memory window surface instead of drawing nowhere:
 
 | File (26.3 source) | Function / item | What it does | Size |
 |---|---|---|---|
 | `dlls/win32u/window.c` ~2251–2283 | `apply_window_pos()` | If `NtUserGetAncestor( hwnd, GA_PARENT )` is `OBJ_OTHER_PROCESS` and the window isn't being hidden, replace the new surface with `create_shm_surface( hwnd, parent, &new_rects->visible, old_surface )` | ~20 |
-| `dlls/win32u/dce.c` 731–934 | `struct shm_window_surface`, `create_shm_surface()`, `shm_surface_flush()`, `shm_surface_destroy()`, `shm_surface_set_clip()` (FIXME) | 32-bit DIB in an `NtCreateSection` section; the section handle is duplicated into the parent's process; flush = `send_message_timeout( parent, WM_WINE_FLUSHSHMSURFACE, … SMTO_ABORTIFHUNG \| SMTO_BLOCK, 500 )`; destroy closes the handle in the parent's process with `DUPLICATE_CLOSE_SOURCE` | ~175 |
-| `dlls/win32u/dce.c` 904–932 | `process_surface_message()` | In the parent's process: map the section, `NtUserGetDCEx( child, NULL, DCX_CLIPSIBLINGS )`, `NtGdiSetDIBitsToDeviceInternal` the dirty rect, release, unmap | ~30 |
+| `dlls/win32u/dce.c` 731–934 | `struct shm_window_surface`, `create_shm_surface()`, `shm_surface_flush()`, `shm_surface_destroy()`, `shm_surface_set_clip()` (FIXME) | 32-bit DIB in an `NtCreateSection` section, duplicated into the parent's process; flush = `send_message_timeout( parent, WM_WINE_FLUSHSHMSURFACE, … SMTO_ABORTIFHUNG \| SMTO_BLOCK, 500 )` | ~175 |
+| `dlls/win32u/dce.c` 904–932 | `process_surface_message()` | In the parent's process: map the section, `NtUserGetDCEx( child, NULL, DCX_CLIPSIBLINGS )`, `NtGdiSetDIBitsToDeviceInternal` the dirty rect | ~30 |
 | `dlls/win32u/message.c` ~920, ~1292, ~2274 | `unpack_message`/`pack_message`/`handle_internal_message` | Size, pack and dispatch `WM_WINE_FLUSHSHMSURFACE` | ~10 |
-| `include/ntuser.h` ~636, ~662 | `struct flush_shm_surface_params`, `WM_WINE_FLUSHSHMSURFACE` | Message and its payload (`BITMAPINFO`, `RECT bounds`, `ULONG section`, `ULONG hwnd`) | ~10 |
-| `dlls/win32u/win32u_private.h` ~58 | prototypes | `create_shm_surface`, `process_surface_message` | 3 |
-| `server/window.c` ~1255 | `get_top_clipping_window()` | Also walk past windows whose thread's process isn't the caller's. In the parent's process, a DC on the foreign child then clips to and draws into the parent's own top-level surface. Without it, `process_surface_message()` draws nowhere | 2 |
+| `include/ntuser.h` ~636, ~662 | `struct flush_shm_surface_params`, `WM_WINE_FLUSHSHMSURFACE` | Message and payload | ~10 |
+| `dlls/win32u/win32u_private.h` ~58 | prototypes | | 3 |
+| `server/window.c` ~1255 | `get_top_clipping_window()` | Also walk past windows of other processes, so the receiving side draws into the parent's own top-level surface | 2 |
 
-**Dependencies.** All 7 pieces go together. The server change is required for the receiving side, and the message plumbing for both. It doesn't depend on any other change in the 26.3 source. (The `NtUserSetWindowFNID`/private-data changes next to it in `window.c`/`server/window.c` are unrelated.)
+All 7 pieces go together. MetalSharp's port (0021) lists these fixes to the original:
+- the creation reference wasn't released, so every surface leaked, and with it the section in the parent;
+- a surface is reused only for the same parent;
+- the section is shared read-only.
 
-**Porting notes for 11.23.**
-- `struct window_surface_funcs` now has a `.size` member, and `window_surface_create()` lost its first `size` argument. Use `.size = sizeof(struct shm_window_surface)` with designated initialisers.
-- 11.23's `apply_window_pos()` (line ~2339) has the same signature, so the hook goes in the same place.
-- 11.23's `get_window_surface()` can return a real surface for a *layered* child (`WS_EX_LAYERED`, which Chromium's `Intermediate D3D Window` has). 23950 overwrites `new_surface` without releasing it. Release it first, or the port leaks a surface per move.
-- Message enum: add `WM_WINE_FLUSHSHMSURFACE` after 11.23's `WM_WINE_SETPIXELFORMAT` (the swapchain messages sit before it now), and add it to `spy.c`'s name table.
-- Fix while porting: 23950's `ERR` texts are swapped (`NtOpenProcess` failure prints "NtDuplicateObject"), and `shm_surface_set_clip()` ignores clipping.
-- 11.23 surfaces may be scaled (`scaled_surface`, DPI). The shm surface is created unscaled; check on a Retina-mode prefix.
+They reverted it after five days (0035). Prefer Candidate 3 for cross-process children on a Mac.
 
-**Why it alone very likely doesn't fix Steam.** Chromium's software path (Ferry's flags) has the GPU process draw with `GetDC` on a browser-process window. It doesn't create a child window of its own there. 23950 only acts on windows the drawing process created. It helps only if Step 0 shows a cross-process child that's painted with GDI.
+## Candidate 6: cross-process child Metal swapchains (GPU path only)
 
-## Candidate 4: cross-process child Metal swapchains (GPU path only)
+This matters only without `-cef-disable-gpu*`. Chromium then renders with D3D11 into `Intermediate D3D Window`, a `WS_CHILDWINDOW` with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP` created in the GPU process under the browser's window (Chromium `ui/gl/child_window_win.cc`).
 
-This only matters if Steam is started *without* the `-cef-disable-gpu*` flags. Then Chromium renders with D3D11 (DXVK/MoltenVK on Intel) into `Intermediate D3D Window`. Chromium's `ui/gl/child_window_win.cc` creates that as `WS_CHILDWINDOW` with `WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOREDIRECTIONBITMAP`, in the GPU process, under the browser's window.
-
-11.23's winemac, `macdrv_client_surface_acquire_metal_swapchain()` (`dlls/winemac.drv/window.c` ~1176):
-- for a window of another process that's top-level, it already exports a `CAMetalLayer` with `CAContext` and has the owner host it (`CAContextSwapChain`, `WM_MACDRV_CREATE_REMOTE_LAYER` → `addCALayerHostViewWithContextId:`, upstream commit 1a63b0d7, in Wine since 11.11);
+11.23's `macdrv_client_surface_acquire_metal_swapchain()` (`dlls/winemac.drv/window.c` ~1176):
+- for a top-level window of another process, it exports a `CAMetalLayer` with `CAContext` (upstream commit 1a63b0d7, Wine 11.11);
 - for a child window, it stops at the FIXME.
 
-A fix would:
-- post the context id to the **top-level** owner with the child's rect;
-- have `addCALayerHostViewWithContextId:` place the `CALayerHost` at that rect instead of filling the view;
-- move or resize it on `WM_WINDOWPOSCHANGED` of the child.
+MetalSharp's installed 12.0 `winemac.so` still contains that FIXME text; its remote-child path (Candidate 3) carries window *surfaces*, not Metal swapchains.
 
-Neither the 26.3 source nor upstream has it. It's not needed for Ferry's current Steam flags. It's listed so GPU-accelerated Steam can be done later.
+Extending it means:
+- post the context id and the child's rect to the top-level's owner;
+- place the `CALayerHost` at that rect;
+- follow the child's moves.
 
-## Everything else in the window path, and why it's out
+Not needed for Ferry's flags. It's listed for GPU-accelerated Steam later.
+
+## Everything else in the 26.3 window path, and why it's out
 
 The 26.3 source's changes against upstream 11.0 in `dlls/winemac.drv`, `dlls/win32u`, `dlls/user32`, `server`, `include`, `dlls/opengl32`, `dlls/wow64win` (`dlls/winevulkan` and `dlls/dwmapi` are unchanged):
 
 - **22435** D3DMetal client surfaces (`d3dmetal.c`, `CLIENT_SURFACE_PRESENTED`, `WineMetalLayer`): glue for the closed, Apple-silicon-only D3DMetal; needs a same-process Cocoa window.
-- **20969/23394/23427** (`dce.c` `send_ncpaint()`/`send_erase()`): `WM_NCPAINT` sent as a notify, `WM_ERASEBKGND` sent with a 1 s timeout. Hang avoidance when painting cross-thread/process windows. Could matter after a fix if Steam hangs on repaint; not a display fix.
+- **20969/23394/23427** (`dce.c` `send_ncpaint()`/`send_erase()`): `WM_NCPAINT` sent as a notify, `WM_ERASEBKGND` with a 1 s timeout. Hang avoidance, not a display fix. MetalSharp carries it as its patch 0022; worth porting later if Steam hangs on repaint.
 - **19488** (`message.c` `peek_message`): `WM_PAINT` for `WS_EX_COMPOSITED` windows sent synchronously. App-specific.
-- Mouse-in-pointer `WM_POINTER*` synthesis (`message.c` `process_mouse_message`): input only. Worth remembering if Steam's UI shows but ignores clicks.
-- **22310** app user model IDs / dock grouping, **10912** Mac Edit menu, **13440** app icon, **16933/8982** Quicken, **24557** Marvel Rivals, **26536** Helldivers 2, **24834** forward-compatible GL, **23422** BC7 decoding, **25909** custom libvulkan, **24905** d3dkmt, **19134** mouse hack, **10879** defwnd: unrelated to cross-process content.
-- No change in the 26.3 source mentions `steamwebhelper` or CEF anywhere in its Wine tree (whole archive searched). `kernelbase/process.c` has argument hacks only for EpicGamesLauncher and one game.
+- Mouse-in-pointer `WM_POINTER*` synthesis (`message.c` `process_mouse_message`): input only. Remember it if Steam's UI shows but ignores clicks.
+- **22310** app user model IDs, **10912** Mac Edit menu, **13440** app icon, **16933/8982** Quicken, **24557** Marvel Rivals, **26536** Helldivers 2, **24834** forward-compatible GL, **23422** BC7 decoding, **25909** custom libvulkan, **24905** d3dkmt, **19134** mouse hack, **10879** defwnd: unrelated to cross-process content.
+- No change in the 26.3 source mentions `steamwebhelper` or CEF (whole archive searched). Its `kernelbase/process.c` hacks don't touch command-line arguments:
+  - **24938** moves the Epic Games Launcher to the default window station;
+  - **24920/24557** refuse to start `powershell` for one game (`SteamGameId` 2767030).
 
-Upstream Wine since 11.0 (in our base) also added cross-process **OpenGL** presentation: `WM_WINE_SWAPCHAIN_*`, `d3dkmt_swapchain_create_remote()`, `create_opengl_swapchain()`. On Mac it's inert: `macdrv_texture_export()`/`macdrv_texture_import()` are stubs that return 0/FALSE in 11.23. Staging adds nothing to the window path (its only differences there are two `WS_CHILD` checks in `win32u/window.c` and a GL backing-store option).
+Upstream Wine since 11.0 (in our base) also added cross-process **OpenGL** presentation (`WM_WINE_SWAPCHAIN_*`, `d3dkmt_swapchain_create_remote()`). On Mac it's inert: `macdrv_texture_export()`/`macdrv_texture_import()` are stubs in 11.23. Staging adds nothing to the window path.
 
 ## How I found it
 
-1. Downloaded CodeWeavers' open-source Wine (CrossOver 26.3 source) from their public source directory. Gcenx's 26.3.0 recipe only downloads the closed app's zip, so the source tarball of the same version was used. Found its Wine tree is **11.0**, not 11.2x. So a straight diff against 11.23 is mostly upstream churn.
-2. Sparse-cloned upstream `wine-11.0` for the same directories. Diffed the 26.3 source against upstream 11.0 to isolate its own changes: winemac 1039 changed lines, win32u 717, server 391, user32 317, include 120. Read every hunk in winemac and the window-related win32u/server/include ones. Listed every hack marker.
-3. Searched the 26.3 source's whole Wine tree inside the archive (a read-only Python `tarfile` scan, no extraction) for `steamwebhelper`, `in-process-gpu`, `cef`, `steam`. Nothing in the window path except a dock bundle-id list.
-4. Found 23950 as the only cross-process display change. Traced all its pieces by grepping for `23950`, `FLUSHSHMSURFACE` and `shm_surface` across the extracted directories and the whole archive.
-5. Read 11.23's `update_visible_region()`, `get_window_surface()`/`get_default_window_surface()`, `apply_window_pos()`, `get_top_clipping_window()`. Confirmed:
-   - a DC on another process's window gets no surface;
-   - winemac has no `pGetDC` (only winex11 does);
-   - that branch is identical in the 26.3 source apart from 23950.
-6. Read Chromium's `software_output_device_win.cc`, `output_surface_provider_impl.cc`, `use_layered_window.cc`, `features.cc` (`ShouldRemoveRedirectionBitmap`) and `ui/gl/child_window_win.cc`. They show which process draws to which window in software and GPU mode. Software mode with a non-translucent window = GPU process `GetDC` on the browser's window.
-7. Checked upstream for later work. 11.23's `CAContext`/`CALayerHost` cross-process path is upstream (2026-06-01, so 11.21 had it too) and stops at child windows. Nothing newer on master for winemac cross-process children or GDI. The Staging-only lines in these files were checked too.
-8. Looked at Proton's Wine (`proton_11.0`, `kernelbase/process.c`) for how others make CEF work under Wine. It has a per-exe argument list with `--in-process-gpu`. It's not used for steamwebhelper there, since Proton doesn't run the Steam client.
+1. Downloaded CodeWeavers' open-source Wine (CrossOver 26.3 source) from their public source directory. Gcenx's 26.3.0 recipe only downloads the closed app's zip, so the source tarball of the same version was used. Found its Wine tree is 11.0.
+2. Sparse-cloned upstream `wine-11.0`, diffed to isolate the 26.3 source's own changes, read every winemac hunk and the window-related win32u/server/include hunks, and listed every hack marker.
+3. Searched the 26.3 source's whole Wine tree inside the archive (read-only Python `tarfile` scan) for `steamwebhelper`, `in-process-gpu`, `cef`, `steam`.
+4. Traced all parts of 23950.
+5. Read 11.23's `update_visible_region()`, `get_window_surface()`, `apply_window_pos()`, `get_top_clipping_window()` and the winemac remote-layer code. Confirmed that a DC on another process's window gets no surface and that winemac has no `pGetDC`.
+6. Read Chromium's software output device, layered-window check, `RemoveRedirectionBitmap` feature and `child_window_win.cc` to see which process draws to which window.
+7. Checked upstream after 11.23: nothing new for winemac cross-process content.
+8. **Fix round 1 (after review):**
+   - read `~/Claude/ferry-steam-intel-test/results.txt` and the shim runs' logs (helper size after each run);
+   - read the installed MetalSharp bundle with `strings` and a read-only wide-string scan of `kernelbase.dll` (launcher table, Steam argument strings) and `winemac.so` (`WineRemoteChild`, `setRemoteChildHost:frame:visible:`, the child-swapchain FIXME);
+   - read `SOURCES.txt`/`Info.plist` (MetalSharp Wine 12.0, Wine 11.22, installed 2026-12-04, after run 11);
+   - then read MetalSharp's published source: `launchers.c`/`process.c`, the history of `launchers.c`, patches 0021/0022/0035/0045/0060/0061/0077/0097, `docs/LICENSES.md`, and the release list with dates.
+   - Confirmed `debugstr_w`'s 300-byte buffer in 11.23 `include/wine/debug.h`.
 
-What I could **not** check: Steam's real window/process layout and whether its CEF honours `--in-process-gpu`. No Steam install on this Mac, and running Steam or Wine was out of scope. That's what Task 4's Step 0 is for.
+What I could **not** check:
+- which exact MetalSharp build run 11 used (it's no longer installed);
+- the real steamwebhelper command lines in either engine;
+- whether Steam passes `-cef-single-process`/`-cef-in-process-gpu` through.
+
+Running Steam or Wine was out of scope. Step 0 covers all three.
