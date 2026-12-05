@@ -120,6 +120,17 @@ jobs:
       - name: Package
         run: build/package.sh "$TAG"
 
+      # Runs that publish nothing (workflow_dispatch) keep the archive for a few days, for manual
+      # tests such as tests/steam-window.sh (gh run download).
+      - name: Upload the archive (non-tag runs)
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ferry-wine-${{ env.TAG }}-macos-x64
+          path: out/ferry-wine-${{ env.TAG }}-macos-x64.tar.xz
+          retention-days: 3
+          compression-level: 0
+
       # Windows test programs, built with Wine's mingw before MacPorts is hidden below.
       - name: Build the test programs
         run: /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c

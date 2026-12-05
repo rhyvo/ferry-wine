@@ -74,9 +74,12 @@ macho_too_new() {
 
 # new_prefix <variable>: makes a new, empty, throwaway WINEPREFIX (removed on exit) and stores its
 # path in <variable>. Not `$(new_prefix)`: a subshell would lose the cleanup registration.
+# The path is resolved (pwd -P: no symlinks such as /tmp -> /private/tmp, no "//"), so it matches
+# the paths lsof and Wine report.
 new_prefix() {
     local p
     p=$(mktemp -d "$TEST_TMP/ferry-wine-prefix.XXXXXX")
+    p=$(cd "$p" && pwd -P)
     _cleanup_dirs+=("$p")
     _prefixes+=("$p")
     printf -v "$1" '%s' "$p"
