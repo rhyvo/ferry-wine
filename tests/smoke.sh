@@ -1,13 +1,17 @@
 #!/bin/bash
 # Smoke test for a built engine.
-# Usage: tests/smoke.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder>
+# Usage: tests/smoke.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <vkcheck.exe>
+# vkcheck.exe is tests/programs/vkcheck.c built 64-bit with Wine's mingw:
+#   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o vkcheck.exe tests/programs/vkcheck.c
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 
-[[ $# -eq 1 ]] || { echo "Usage: $0 <ferry-wine-*.tar.xz | folder>" >&2; exit 2; }
+[[ $# -eq 2 ]] || { echo "Usage: $0 <ferry-wine-*.tar.xz | folder> <vkcheck.exe>" >&2; exit 2; }
 use_engine "$1"
+VKCHECK=$2
+[[ -f "$VKCHECK" ]] || { echo "No $VKCHECK" >&2; exit 2; }
 
 VERSION=$(tr -d '[:space:]' < "$HERE/../VERSION")
 failures=0
@@ -51,7 +55,32 @@ out=$(run_wine "$prefix" 'C:\windows\syswow64\cmd.exe' /c echo ok32 2>&1 | tr -d
 if grep -qx ok32 <<<"$out"; then pass "32-bit cmd /c echo ok32"
 else fail "32-bit cmd /c echo ok32 printed: $out"; fi
 
-# 5. Windows libraries install: Microsoft Visual C++ redistributables
+# 5. Vulkan finds a device through the engine's own MoltenVK (patch 0003), not a driver elsewhere
+#    on the machine (CI's /opt/local, a local build's MacPorts). With VK_LOADER_DEBUG=driver the
+#    loader names every driver manifest it found; each must be inside the engine, and the library
+#    each one names must resolve to a file inside the engine too.
+vklog="$prefix.vulkan.log"
+_cleanup_dirs+=("$vklog")
+engine_real=$(cd "$ENGINE_DIR" && pwd -P)
+out=$( (unset VK_DRIVER_FILES VK_ICD_FILENAMES; VK_LOADER_DEBUG=driver run_wine "$prefix" "$VKCHECK") 2>"$vklog" | tr -d '\r') || true
+devices=$(sed -n 's/^VULKAN_DEVICES=//p' <<<"$out")
+manifests=$(tr -d '\r' < "$vklog" | sed -n 's/.*Found ICD manifest file \(.*\), version.*/\1/p' | sort -u)
+bad=
+while IFS= read -r m; do
+    [[ -n "$m" ]] || continue
+    lib=$(sed -n 's/.*"library_path"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$m" 2>/dev/null)
+    [[ "$lib" == /* ]] || lib="$(dirname "$m")/$lib"
+    lib_real=$( (cd "$(dirname "$lib")" 2>/dev/null && echo "$(pwd -P)/$(basename "$lib")") || true)
+    [[ "$m" == "$engine_real"/* && -f "$lib_real" && "$lib_real" == "$engine_real"/* ]] || bad+="$m -> ${lib_real:-$lib}; "
+done <<<"$manifests"
+if [[ "${devices:-0}" -ge 1 && -n "$manifests" && -z "$bad" ]]; then
+    pass "Vulkan: $devices device(s) ($(sed -n 's/^VULKAN_DEVICE=//p' <<<"$out")) through the engine's own MoltenVK"
+else
+    fail "Vulkan: ${out:-no output}; driver manifests found: ${manifests:-none}${bad:+; outside the engine or missing: $bad}"
+    grep -a "ERROR" "$vklog" | sort -u | head -n 5
+fi
+
+# 6. Windows libraries install: Microsoft Visual C++ redistributables
 downloads=$(mktemp -d "$TEST_TMP/ferry-wine-downloads.XXXXXX")
 _cleanup_dirs+=("$downloads")
 for arch in x86 x64; do

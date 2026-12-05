@@ -15,7 +15,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `build/macports.sh` | Installs MacPorts, Gcenx's overlay and the build's dependencies (CI). |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
-| `tests/smoke.sh` | Smoke test for a built archive. `tests/lib.sh` holds the helpers every engine test uses. |
+| `tests/smoke.sh` | Smoke test for a built archive, including that Vulkan finds a device through the engine's own MoltenVK (`tests/programs/vkcheck.c`). `tests/lib.sh` holds the helpers every engine test uses. |
 | `tests/laa.sh` | Tests `WINE_LARGE_ADDRESS_AWARE=1` (patch 0001), which lets a 32-bit program use up to 4 GB, with `tests/programs/laa.c`. |
 | `tests/steam-window.sh` | Manual test, needs a display: installs Steam in a throwaway prefix, starts it with Ferry's arguments and checks that the "Sign in to Steam" window shows content (patch 0002), measured by `tests/wincheck.swift`. `tests/programs/proclist.c` and `winlist.c` can record every process's full command line and the window list while it runs. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
@@ -26,6 +26,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 |---|---|
 | `0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch` | `WINE_LARGE_ADDRESS_AWARE=1` makes 32-bit programs large address aware, so they can use up to 4 GB. |
 | `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=inprocess` uses `--in-process-gpu` instead of `--single-process`; `FERRY_STEAM_CEF=off` turns it off. Each time it applies, one WARN line goes to the log (channel `process`); `WINEDEBUG=trace+process` adds the full command line. Why: `docs/steam-window-findings.md`. |
+| `0003-ntdll-vulkan-driver-files.patch` | Vulkan (MoltenVK) works from the archive on any Mac: unless `VK_DRIVER_FILES` or `VK_ICD_FILENAMES` is set, Wine points the Vulkan loader at the engine's own `share/vulkan/icd.d/MoltenVK_icd.json`, found from where Wine is installed. Without it the bundled loader only searched its build machine's MacPorts folders. |
 
 ## Releases
 
@@ -41,7 +42,7 @@ Ferry Wine.app/Contents/Resources/wine/share/ Wine's data, Wine Gecko and Wine M
 
 It's self-contained: Wine finds its libraries through rpaths, with no `DYLD_*` variables.
 
-To test an archive yourself: `tests/smoke.sh ferry-wine-<tag>-macos-x64.tar.xz`. It uses a throwaway Wine prefix and downloads Microsoft's Visual C++ redistributables.
+To test an archive yourself: `tests/smoke.sh ferry-wine-<tag>-macos-x64.tar.xz vkcheck.exe` (vkcheck.exe: `tests/programs/vkcheck.c` built with `x86_64-w64-mingw32-gcc -O2`). It uses a throwaway Wine prefix and downloads Microsoft's Visual C++ redistributables.
 
 ## How it's built
 
@@ -80,7 +81,8 @@ build/local.sh deps            # once, about 2½ hours: MacPorts and the depende
 build/local.sh build           # once: fetch and patch Wine, configure, build, install (about 20 minutes)
 build/local.sh rebuild         # after changing patches/series or a patch: rebuilds only what changed (seconds to minutes)
 build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's (about 6 minutes)
-tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/vkcheck.exe tests/programs/vkcheck.c
+tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/vkcheck.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/laa.exe tests/programs/laa.c
 tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ```

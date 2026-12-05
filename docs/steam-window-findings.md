@@ -292,3 +292,10 @@ Steam already passes `--disable-gpu --disable-gpu-compositing --no-sandbox` for 
 - a hang at startup is worse than any known cost of single-process mode.
 
 `FERRY_STEAM_CEF=inprocess` keeps the other variant available. The rule logs one WARN line per firing (mode only), since Ferry runs Steam with `WINEDEBUG=fixme-all` and WARNs land in the user's log; the full command line is a TRACE (`WINEDEBUG=trace+process`, ruling R16). Steam's pages after signing in are still to be checked by hand.
+
+**Vulkan on the packaged engine (fix round 1).**
+- Measured on a CI-built archive, Steam's window never appeared in either mode. The helper process spun with no window.
+- The cause: the bundled Vulkan loader only searches its build machine's MacPorts folders. That's `/opt/local/...` in CI, and `~/ferry-wine-build/macports/...` locally. So a packaged engine found no Vulkan driver on a Mac without MacPorts, and the local tests had quietly used MacPorts' MoltenVK from outside the archive.
+- Without a driver, CEF's in-process GPU thread spins at startup. With a separate GPU process (no patch 0002), the same spin stays out of sight behind the black window.
+- Patch 0003 makes Wine point the loader at the engine's own `share/vulkan/icd.d/MoltenVK_icd.json` unless `VK_DRIVER_FILES`/`VK_ICD_FILENAMES` is set. `tests/smoke.sh` now checks that Vulkan finds a device through a driver inside the engine.
+- This affects every Vulkan user of the engine (DXVK, for example), not just Steam.

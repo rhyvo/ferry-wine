@@ -1,0 +1,71 @@
+Subject: ntdll: Point the Vulkan loader at the engine's own MoltenVK unless VK_DRIVER_FILES is set.
+
+The packaged engine's libvulkan only searches the driver folders compiled into it, which are its
+build machine's MacPorts folders (/opt/local/... in CI). On a Mac without them it finds no Vulkan
+driver at all, and on a Mac with them it uses a MoltenVK from outside the engine. The engine already
+ships share/vulkan/icd.d/MoltenVK_icd.json (build/package.sh), whose relative library_path
+"../../../lib/libMoltenVK.dylib" resolves to the engine's own lib/libMoltenVK.dylib.
+
+At process start, __wine_main resolves <prefix>/share/vulkan/icd.d/MoltenVK_icd.json from Wine's
+own data folder (data_dir = <prefix>/share/wine, worked out at runtime from where ntdll.so is),
+and if that file exists and neither VK_DRIVER_FILES nor VK_ICD_FILENAMES is set, it sets both to
+it. A value set by the user or by Ferry is never overridden. In a build tree (no data_dir) nothing
+changes. ntdll can't log this early (debug channels aren't set up), so win32u logs the value with
+one TRACE line (channel vulkan) just before it loads libvulkan.
+
+Why ntdll and not win32u, which is what dlopens libvulkan: setenv is only safe before other
+threads exist. __wine_main runs once per process, single-threaded, before any library can load
+libvulkan, while win32u's vulkan_init_once can run on any thread at any time.
+
+Found in Task 4: without a Vulkan driver, Steam's in-process CEF GPU thread spins at startup and
+its window never appears.
+---
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -2083,6 +2083,28 @@
+ }
+ 
+ 
++/* Ferry: point the Vulkan loader at the engine's own MoltenVK. The engine's libvulkan only searches
++ * the driver folders compiled into it (its build machine's MacPorts), so without this a packaged
++ * engine finds no Vulkan driver, or one outside the engine. The driver file sits next to Wine's data:
++ * <prefix>/share/vulkan/icd.d/MoltenVK_icd.json, with data_dir = <prefix>/share/wine. A value the
++ * user or the app set is never overridden. No logging here: debug channels aren't set up yet
++ * (win32u traces the value when it loads libvulkan). */
++static void set_vulkan_driver_files(void)
++{
++    char *path, *icd;
++
++    if (!data_dir || getenv( "VK_DRIVER_FILES" ) || getenv( "VK_ICD_FILENAMES" )) return;
++    path = build_path( data_dir, "../vulkan/icd.d/MoltenVK_icd.json" );
++    if ((icd = realpath( path, NULL )))
++    {
++        setenv( "VK_DRIVER_FILES", icd, 0 );
++        setenv( "VK_ICD_FILENAMES", icd, 0 );   /* the name older loaders read */
++        free( icd );
++    }
++    free( path );
++}
++
++
+ /***********************************************************************
+  *           __wine_main
+  *
+@@ -2094,6 +2116,7 @@
+     main_argv = argv;
+ 
+     init_paths();
++    set_vulkan_driver_files();
+     if (!getenv( "WINELOADERNOEXEC" ) || argc <= 1) check_command_line( argc, argv );
+     unsetenv( "WINELOADERNOEXEC" );
+ 
+--- a/dlls/win32u/vulkan.c
++++ b/dlls/win32u/vulkan.c
+@@ -3156,6 +3156,7 @@
+     VkResult res;
+ 
+ #ifdef SONAME_LIBVULKAN
++    TRACE( "VK_DRIVER_FILES %s\n", debugstr_a(getenv( "VK_DRIVER_FILES" )) );   /* Ferry: set by ntdll if unset */
+     vulkan_handle = dlopen( SONAME_LIBVULKAN, RTLD_NOW );
+     if (!vulkan_handle) ERR( "Failed to load %s\n", SONAME_LIBVULKAN );
+ #else

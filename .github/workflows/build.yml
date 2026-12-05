@@ -133,13 +133,15 @@ jobs:
 
       # Windows test programs, built with Wine's mingw before MacPorts is hidden below.
       - name: Build the test programs
-        run: /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c
+        run: |
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/vkcheck.exe" tests/programs/vkcheck.c
 
       # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
       - name: Smoke test (without MacPorts on the machine)
         run: |
           sudo mv /opt/local /opt/local.hidden
-          tests/smoke.sh "out/ferry-wine-$TAG-macos-x64.tar.xz"
+          tests/smoke.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/vkcheck.exe"
 
       - name: 4 GB switch test (WINE_LARGE_ADDRESS_AWARE)
         run: tests/laa.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/laa.exe"
