@@ -1,154 +1,64 @@
 name: Build
 
+# Throwaway diagnostic workflow on branch ci-diag-vulkan (not main): why does wineboot hang on
+# CI once patch 0003 makes MoltenVK load? Uses the archive built by run 47564883210 (main, 82e9caf).
 on:
-  push:
-    tags: ['*-ferry*']
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 jobs:
-  build:
-    # Intel runner: builds and tests x86_64 natively (see README, "How it's built").
-    runs-on: macos-15-intel
-    timeout-minutes: 360
+  diag:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v5
-
-      - name: Work out the release tag
+      - name: Machine and Metal devices
         run: |
-          version=$(tr -d '[:space:]' < VERSION)
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            tag=$GITHUB_REF_NAME
-            [[ "$tag" == "$version-ferry"* ]] || { echo "Tag $tag doesn't match VERSION $version"; exit 1; }
-          else
-            tag=$version-dev
-          fi
-          echo "TAG=$tag" >> "$GITHUB_ENV"
+          uname -m; sw_vers
+          system_profiler SPDisplaysDataType || true
 
-      # MacPorts with the dependencies takes ~80 minutes to build, so /opt/local is cached as a tar
-      # (sudo keeps root ownership), keyed on the pins in build/pins.env, build/macports.sh and build/common.sh.
-      # Caches saved on main are visible to tag runs.
-      - name: Work out the MacPorts cache key
-        id: mpkey
+      - name: Rosetta (Apple silicon only)
+        if: runner.arch == 'ARM64'
+        run: /usr/sbin/softwareupdate --install-rosetta --agree-to-license || true
+
+      - name: Get the engine from run 47564883210
         run: |
-          grep -E '^MACPORTS_(VERSION|WINE_COMMIT)=' build/pins.env >> "$GITHUB_ENV"
-          . build/pins.env
-          echo "key=macports-$MACPORTS_VERSION-${MACPORTS_WINE_COMMIT:0:12}-${{ hashFiles('build/macports.sh', 'build/common.sh') }}" >> "$GITHUB_OUTPUT"
+          gh run download 47564883210 -R "$GITHUB_REPOSITORY" -n ferry-wine-11.23-dev-macos-x64 -D "$RUNNER_TEMP/a"
+          mkdir "$RUNNER_TEMP/e" && tar -xJf "$RUNNER_TEMP"/a/*.tar.xz -C "$RUNNER_TEMP/e"
+          echo "WINE=$RUNNER_TEMP/e/Ferry Wine.app/Contents/Resources/wine/bin/wine" >> "$GITHUB_ENV"
+          [ -d /opt/local ] && sudo mv /opt/local /opt/local.hidden || true
 
-      - name: Restore MacPorts
-        id: mpcache
-        uses: actions/cache/restore@v4
-        with:
-          key: ${{ steps.mpkey.outputs.key }}
-          path: ${{ runner.temp }}/macports.tar
-
-      - name: Unpack MacPorts
-        if: steps.mpcache.outputs.cache-hit == 'true'
-        run: sudo tar -xpf "$RUNNER_TEMP/macports.tar" -C / && rm "$RUNNER_TEMP/macports.tar"
-
-      - name: Hide Homebrew's headers and libraries from the build
+      - name: wineboot, Vulkan on (default) and off, sampled after 60 s
         run: |
-          for d in include lib; do
-            if [[ -e /usr/local/$d ]]; then sudo mv /usr/local/$d /usr/local/$d.hidden; fi
+          for mode in default vulkan-off; do
+            echo "::group::$mode"
+            export WINEPREFIX="$RUNNER_TEMP/pfx-$mode" WINEDLLOVERRIDES=winedbg.exe=d WINEDEBUG=+vulkan,+loaddll
+            if [ $mode = vulkan-off ]; then export VK_DRIVER_FILES=/nonexistent.json VK_ICD_FILENAMES=/nonexistent.json; fi
+            log="$RUNNER_TEMP/$mode.log"
+            "$WINE" wineboot -u > "$log" 2>&1 &
+            pid=$!
+            for i in $(seq 1 60); do kill -0 $pid 2>/dev/null || break; sleep 1; done
+            if kill -0 $pid 2>/dev/null; then
+              echo "$mode: wineboot still running after 60 s"
+              ps -axo pid,ppid,etime,%cpu,command | grep -iE "wine|\.exe" | grep -v grep | cut -c1-200
+              for p in $(pgrep -f 'wine|\.exe' | head -8); do
+                echo "----- sample $p ($(ps -o comm= -p $p))"
+                sample "$p" 3 2>/dev/null | sed -n '/Call graph:/,/Total number in stack/p' | head -80
+              done
+            else
+              wait $pid; echo "$mode: wineboot exited $? within 60 s"
+            fi
+            echo "----- log tail ($mode)"
+            grep -av '^\s*VK_' "$log" | tail -n 80
+            "$(dirname "$WINE")/wineserver" -k || true; sleep 3
+            pkill -9 -f "$RUNNER_TEMP/e/" || true
+            echo "::endgroup::"
           done
-
-      - name: Install MacPorts and the build dependencies (wine-staging +gstreamer's)
-        if: steps.mpcache.outputs.cache-hit != 'true'
-        run: build/macports.sh
-
-      - name: Pack MacPorts for the cache
-        if: steps.mpcache.outputs.cache-hit != 'true'
-        run: |
-          sudo tar -cf "$RUNNER_TEMP/macports.tar" -C / \
-            --exclude opt/local/var/macports/distfiles --exclude opt/local/var/macports/build \
-            --exclude opt/local/var/macports/logs opt/local opt/macports-wine
-          sudo chown "$USER" "$RUNNER_TEMP/macports.tar"
-          ls -lh "$RUNNER_TEMP/macports.tar"
-
-      - name: Save MacPorts
-        if: steps.mpcache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          key: ${{ steps.mpkey.outputs.key }}
-          path: ${{ runner.temp }}/macports.tar
-
-      - name: List the installed MacPorts versions
-        id: deps
-        run: |
-          rm -f "$RUNNER_TEMP/macports.tar"
-          /opt/local/bin/port -q installed active | tee "$RUNNER_TEMP/ports.txt"
-          echo "hash=$(shasum -a 256 "$RUNNER_TEMP/ports.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
-      # Wine's build output, keyed on everything that goes into it (including the installed
-      # MacPorts versions), so a rerun only repackages.
-      - name: Restore Wine build
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh', 'build/common.sh') }}
-          path: |
-            ${{ runner.temp }}/ferry-wine-work/install
-            ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
-            ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
-            ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
-            ${{ runner.temp }}/ferry-wine-work/wine/LICENSE
-            ${{ runner.temp }}/ferry-wine-work/wine/AUTHORS
-            ${{ runner.temp }}/ferry-wine-work/wine/README.md
-
-      - name: Build
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: build/build.sh
-
-      - name: Save Wine build
-        if: steps.cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          key: ${{ steps.cache.outputs.cache-primary-key }}
-          path: |
-            ${{ runner.temp }}/ferry-wine-work/install
-            ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
-            ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
-            ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
-            ${{ runner.temp }}/ferry-wine-work/wine/LICENSE
-            ${{ runner.temp }}/ferry-wine-work/wine/AUTHORS
-            ${{ runner.temp }}/ferry-wine-work/wine/README.md
-
-      - name: Package
-        run: build/package.sh "$TAG"
-
-      # Runs that publish nothing (workflow_dispatch) keep the archive for a few days, for manual
-      # tests such as tests/steam-window.sh (gh run download).
-      - name: Upload the archive (non-tag runs)
-        if: github.ref_type != 'tag'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ferry-wine-${{ env.TAG }}-macos-x64
-          path: out/ferry-wine-${{ env.TAG }}-macos-x64.tar.xz
-          retention-days: 3
-          compression-level: 0
-
-      # Windows test programs, built with Wine's mingw before MacPorts is hidden below.
-      - name: Build the test programs
-        run: |
-          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c
-          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/vkcheck.exe" tests/programs/vkcheck.c
-
-      # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
-      - name: Smoke test (without MacPorts on the machine)
-        run: |
-          sudo mv /opt/local /opt/local.hidden
-          tests/smoke.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/vkcheck.exe"
-
-      - name: 4 GB switch test (WINE_LARGE_ADDRESS_AWARE)
-        run: tests/laa.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/laa.exe"
-
-      - name: Publish pre-release
-        if: github.ref_type == 'tag'
-        run: |
-          gh release create "$TAG" "out/ferry-wine-$TAG-macos-x64.tar.xz" \
-            --prerelease --verify-tag --title "$TAG" \
-            --notes "Wine Staging $(cat VERSION) for macOS (x86_64; runs on Intel Macs and through Rosetta on Apple silicon), built from this repository at $TAG. A pre-release: not offered by Ferry until it passes the engine checklist."
