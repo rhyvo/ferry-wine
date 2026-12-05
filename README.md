@@ -1,6 +1,6 @@
 # Ferry's Wine Engine
 
-The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: [Wine Staging](https://gitlab.winehq.org/wine/wine-staging) plus Ferry's patches, built for macOS x86_64. It runs directly on Intel Macs and through Rosetta on Apple silicon, with both 32- and 64-bit Windows programs (Wine's WoW64 mode).
+The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: [Wine Staging](https://gitlab.winehq.org/wine/wine-staging) plus Ferry's patches (none yet), built for macOS x86_64. It runs directly on Intel Macs and through Rosetta on Apple silicon, with both 32- and 64-bit Windows programs (Wine's WoW64 mode).
 
 ## What's here
 
@@ -9,6 +9,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `VERSION` | The Wine Staging version the engine builds on. |
 | `build/upstream-patches/` | The macOS fixes Gcenx's `wine-staging` recipe applies on top of Wine Staging. They are part of the base build, not Ferry's own fixes. |
 | `patches/series` | Ferry's patches, one file name per line, applied in order after Wine Staging. Each patch lives in `patches/`. |
+| `build/pins.env` | The MacPorts release and Gcenx's macports-wine commit the build uses. Bumped deliberately, in their own commit. |
 | `build/macports.sh` | Installs MacPorts, Gcenx's overlay and the build's dependencies (CI). |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
@@ -24,7 +25,7 @@ The archive has the same layout as Gcenx's `wine-staging-*-macos-x64.tar.xz`:
 ```
 Ferry Wine.app/Contents/Resources/wine/bin/{wine,wineserver,…}
 Ferry Wine.app/Contents/Resources/wine/lib/   Wine, plus the libraries it needs (FreeType, GnuTLS, SDL2, MoltenVK, GStreamer.framework, …)
-Ferry Wine.app/Contents/Resources/wine/share/ Wine's data, Wine Gecko and Wine Mono
+Ferry Wine.app/Contents/Resources/wine/share/ Wine's data, Wine Gecko and Wine Mono, and licences (share/doc)
 ```
 
 It's self-contained: Wine finds its libraries through rpaths, with no `DYLD_*` variables.
@@ -33,13 +34,24 @@ To test an archive yourself: `tests/smoke.sh ferry-wine-<tag>-macos-x64.tar.xz`.
 
 ## How it's built
 
-The build follows Gcenx's `wine-staging` MacPorts recipe ([macports-wine](https://github.com/Gcenx/macports-wine), `emulators/wine-devel`) with the configure options of his [macOS Wine builds](https://github.com/Gcenx/macOS_Wine_builds), so it behaves like the Wine Staging that Ferry already runs. The dependencies come from MacPorts and Gcenx's overlay (llvm-mingw, libinotify, GStreamer.framework).
+The build is Gcenx's `wine-staging` MacPorts recipe: [macports-wine](https://github.com/Gcenx/macports-wine) `emulators/wine-devel`, subport `wine-staging`, default variant `+gstreamer`, at the commit pinned in `build/pins.env`. `build/build.sh` passes the same configure options in the same order, with the same environment (`MACOSX_DEPLOYMENT_TARGET=14.0`, `-O2` for both sides, Wine's own `install-sh`, GStreamer and FFmpeg flags from GStreamer.framework's `pkg-config`, and the Portfile's `config.status` fix-up). It then installs with `make install-lib`, as the Portfile does. So it behaves like the Wine Staging that Ferry already runs. The dependencies come from MacPorts and Gcenx's overlay (llvm-mingw, libinotify, GStreamer.framework), installed by `build/macports.sh`.
 
-On top of Wine Staging it applies the patches in `build/upstream-patches/`, taken from Gcenx's recipe: `0001-win32u-Enable-host-Vulkan-portability-enumeration.diff`, from [`emulators/wine-devel/files/`](https://github.com/Gcenx/macports-wine/tree/4e1af8b6a3e574175bdd1a84bb5b9d491c28f591/emulators/wine-devel/files) at macports-wine commit `4e1af8b6a3e574175bdd1a84bb5b9d491c28f591`. It lets Vulkan (and so DXVK) find MoltenVK. Ferry's own fixes go in `patches/series` after them.
+Where the build differs from the Portfile, and why:
 
-Everything in the archive runs on **macOS 14.0** or later (Ferry's minimum). MacPorts' ready-made packages for macOS 15 need 15.0, so the workflow rebuilds the libraries Wine uses from source for 14.0, and `tests/smoke.sh` fails if any binary in the archive needs a newer macOS.
+| Portfile | Here | Why |
+|---|---|---|
+| `--prefix=/opt/local` (MacPorts adds it) | `--prefix=<work>/install` | Wine is installed into a staging folder, then packaged into the archive; Wine finds its files relative to `bin/wine`. |
+| Include and library folders passed by MacPorts' compiler setup; `-L/opt/local/lib` removed from LDFLAGS | `CPPFLAGS=-I/opt/local/include`, `LDFLAGS=-L/opt/local/lib -Wl,-headerpad_max_install_names` | Outside a port build nothing else passes them. Wine uses CPPFLAGS/LDFLAGS only for the Mac side, so they don't reach the mingw (Windows) side, which is what the Portfile's removal avoids. |
+| `-Wl,-rpath,/opt/local/lib` | No rpath at build time; `build/package.sh` sets `@loader_path` rpaths | The archive must find its bundled libraries without MacPorts on the Mac. |
+| Install into `/opt/local`, plus `post-destroot` rpath and signing fixes for winegstreamer/winedmo | `build/package.sh` bundles the libraries, rewrites every rpath and signs ad hoc | Same purpose, for a self-contained archive. |
 
-It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
+On top of Wine Staging it applies the patches in `build/upstream-patches/`, the only patch file the pinned recipe carries: `0001-win32u-Enable-host-Vulkan-portability-enumeration.diff`, from [`emulators/wine-devel/files/`](https://github.com/Gcenx/macports-wine/tree/4e1af8b6a3e574175bdd1a84bb5b9d491c28f591/emulators/wine-devel/files) at macports-wine commit `4e1af8b6a3e574175bdd1a84bb5b9d491c28f591`. It lets Vulkan (and so DXVK) find MoltenVK. Like MacPorts, the build applies it with `patch -p1`. Ferry's own fixes go in `patches/series` after it.
+
+Everything in the archive runs on **macOS 14.0** or later (Ferry's minimum). MacPorts' ready-made packages for macOS 15 need 15.0, so `build/macports.sh` rebuilds the libraries Wine uses from source for 14.0, and `tests/smoke.sh` fails if any binary in the archive needs a newer macOS.
+
+It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner builds x86_64 natively and runs the smoke test natively too, while MacPorts installs ready-made x86_64 packages for the build tools. On an Apple-silicon runner the same build would need MacPorts forced to x86_64 (`build_arch x86_64`) and everything run through Rosetta. If GitHub retires its Intel runners, that's the fallback.
+
+MacPorts and its dependencies are cached between runs, keyed on `build/pins.env` and `build/macports.sh`. After changing either, run the workflow on main first (about 80 minutes), so tag runs find the cache.
 
 ## Credits
 
@@ -47,6 +59,25 @@ It runs on GitHub's **Intel macOS runner** (`macos-15-intel`). An Intel runner b
 - [Wine Staging](https://gitlab.winehq.org/wine/wine-staging), the patch set on top of Wine.
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
 
+## Third-party software in the archive
+
+Besides Wine and Wine Staging, the archive bundles the libraries below. Each one's licence files, taken from its source, are in the archive under `Contents/Resources/wine/share/doc/third-party/`; that folder's `README.txt` lists the exact versions in each release. MacPorts libraries come from the MacPorts ports tree of the build, with MacPorts and the overlay pinned in `build/pins.env`. Their sources are the ports' distfiles, from the projects' sites or distfiles.macports.org.
+
+| Library | Licence | Source |
+|---|---|---|
+| FreeType | FreeType licence or GPL-2 | MacPorts `freetype` |
+| GnuTLS, with nettle, GMP, libtasn1, libidn2, libunistring, p11-kit | LGPL-2.1+ (GnuTLS, nettle, libtasn1, libidn2), LGPL-3+ (GMP, libunistring), p11-kit's permissive licence | MacPorts `gnutls`, `nettle`, `gmp`, `libtasn1`, `libidn2`, `libunistring`, `p11-kit` |
+| libintl, libiconv | LGPL | MacPorts `gettext-runtime`, `libiconv` |
+| zlib, bzip2, libpng, Brotli, Zstandard, libffi | zlib, BSD, zlib, MIT, BSD, MIT | MacPorts `zlib`, `bzip2`, `libpng`, `brotli`, `zstd`, `libffi` |
+| SDL2 | zlib | MacPorts `libsdl2` |
+| Vulkan loader | Apache-2.0 | MacPorts `vulkan-loader` |
+| MoltenVK | Apache-2.0 | MacPorts `MoltenVK-latest` (Khronos' release build) |
+| libpcap | BSD | MacPorts `libpcap` |
+| libinotify-kqueue | MIT | Gcenx's overlay `libinotify` |
+| GStreamer.framework (GStreamer, GLib, FFmpeg's libav*, plugins) | LGPL-2.1+ for GStreamer; the bundled plugins and libraries keep their own licences (LGPL, MIT, BSD, GPL for some plugins) | [Sikarugir-App/gstreamer](https://github.com/Sikarugir-App/gstreamer) at the framework's version tag, via Gcenx's overlay `gstreamer.framework` |
+| Wine Mono | Mixed by component (MIT, LGPL, GPL with exceptions, MS-PL, zlib) | [dl.winehq.org/wine/wine-mono](https://dl.winehq.org/wine/wine-mono/) |
+| Wine Gecko | MPL-2.0 and others | [dl.winehq.org/wine/wine-gecko](https://dl.winehq.org/wine/wine-gecko/) |
+
 ## Licence
 
-Wine is licensed under the GNU Lesser General Public License, version 2.1 or later. This repository and the engine keep that licence: see `COPYING.LIB`.
+This repository's scripts and patches, like Wine itself, are licensed under the GNU Lesser General Public License, version 2.1 or later: see `COPYING.LIB`. The engine archive is Wine under that licence, plus the third-party software listed above under its own licences.
