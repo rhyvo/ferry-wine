@@ -41,7 +41,8 @@ echo "==> Applying build/upstream-patches (the macOS fixes Gcenx's recipe carrie
 for patch in "$ROOT"/build/upstream-patches/*.diff "$ROOT"/build/upstream-patches/*.patch; do
     [[ -e "$patch" ]] || continue
     echo "    $(basename "$patch")"
-    (cd "$SRC" && git apply --whitespace=nowarn "$patch")
+    # patch(1) -p1, as MacPorts applies them: Gcenx's files can be short a trailing context line.
+    patch -p1 --forward --batch -d "$SRC" -i "$patch"
 done
 
 echo "==> Applying patches/series"
