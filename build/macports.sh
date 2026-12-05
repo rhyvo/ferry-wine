@@ -22,6 +22,8 @@ sudo mkdir -p "$OVERLAY"
 sudo /usr/bin/git -C "$OVERLAY" init -q
 sudo /usr/bin/git -C "$OVERLAY" fetch -q --depth 1 https://github.com/Gcenx/macports-wine "$MACPORTS_WINE_COMMIT"
 sudo /usr/bin/git -C "$OVERLAY" checkout -q FETCH_HEAD
+# Pinned on purpose: without .git, `port selfupdate` leaves the overlay as it is instead of pulling.
+sudo rm -rf "$OVERLAY/.git"
 conf=$MP/etc/macports/sources.conf
 { echo "file://$OVERLAY"; cat "$conf"; } | sudo tee "$conf.new" >/dev/null
 sudo mv "$conf.new" "$conf"
