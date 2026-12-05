@@ -60,7 +60,9 @@ jobs:
           # ready-made packages for Sequoia need 15.0, so rebuild the libraries Wine uses, and what
           # they need at run time, from source for 14.0. Build-only tools stay as packages.
           echo "macosx_deployment_target 14.0" | sudo tee -a /opt/local/etc/macports/macports.conf
-          libs=$(/opt/local/bin/port -q rdeps --no-build $runtime | grep -v ':' | tr -d ' ')
+          # rdeps also lists test-only dependencies; keep the ones that are actually installed.
+          active=$(/opt/local/bin/port -q echo active | awk '{print $1}')
+          libs=$(/opt/local/bin/port -q rdeps --no-build $runtime | tr -d ' ' | grep -xF "$active" || true)
           echo "Rebuilding from source:" $runtime $libs
           $port -s -n upgrade --force $(printf '%s\n' $runtime $libs | sort -u)
           /opt/local/bin/port -q installed active | tee "$RUNNER_TEMP/ports.txt"
