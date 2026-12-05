@@ -111,7 +111,10 @@ cmd_deps() {
 
 # apply_series: moves the Wine tree to base + patches/series. The new tree is built in a scratch
 # index, then checked out from the current one, so only files whose contents change are rewritten
-# and make rebuilds only what they affect. Sets RECONFIGURE when configure itself changed.
+# and make rebuilds only what they affect. refs/ferry/series records the series that is fully in
+# place, generated files included; it moves only after every step below has succeeded, so an
+# interrupted or failed run is redone by the next one. A needed configure is remembered in
+# $NEEDS_CONFIGURE until configure has run.
 apply_series() {
     local index=$LB/.series-index tree new old changed patch
     rm -f "$index"
@@ -130,18 +133,26 @@ apply_series() {
     new=$(git_local commit-tree "$tree" -p base -m "patches/series")
     changed=$(git_local diff --name-only HEAD "$new")
     git_local checkout -q --detach "$new"
-    git_local update-ref refs/ferry/series "$new"
-    echo "$changed" | sed 's/^/    changed: /'
-    # The generated files Wine Staging's patchinstall also regenerates.
-    if git_local diff --quiet base HEAD -- configure.ac aclocal.m4; then :; else
-        (cd "$SRC" && autoreconf -f) && RECONFIGURE=1
+    [[ -z "$changed" ]] || echo "$changed" | sed 's/^/    changed: /'
+    # configure changed (a patch to it added or removed, or generated files reverted): rerun it.
+    if grep -qxE 'configure|configure\.ac|aclocal\.m4|include/config\.h\.in' <<<"$changed"; then
+        touch "$NEEDS_CONFIGURE"
     fi
-    if git_local diff --quiet base HEAD -- server/protocol.def; then :; else
-        (cd "$SRC" && ./tools/make_requests)
+    # The generated files Wine Staging's patchinstall also regenerates. Any failure stops here.
+    if ! git_local diff --quiet base HEAD -- configure.ac aclocal.m4; then
+        echo "    autoreconf -f"
+        (cd "$SRC" && autoreconf -f) || die "autoreconf failed; fix it and run rebuild again"
+        touch "$NEEDS_CONFIGURE"
+    fi
+    if ! git_local diff --quiet base HEAD -- server/protocol.def; then
+        echo "    tools/make_requests"
+        (cd "$SRC" && ./tools/make_requests) || die "tools/make_requests failed; fix it and run rebuild again"
     fi
     if [[ -n "$(git_local status --porcelain)" ]]; then
-        git_local add -A && git_local commit -q -m "generated files"
+        git_local add -A
+        git_local commit -q -m "generated files"
     fi
+    git_local update-ref refs/ferry/series "$new"
 }
 
 cmd_build() {
@@ -150,7 +161,10 @@ cmd_build() {
     # x86_64 on any Mac: the compiler targets x86_64 and --build says so, as MacPorts' muniversal
     # does for this port when building x86_64 on Apple silicon (triplet.add_build cross).
     export CC="clang -arch x86_64" CXX="clang++ -arch x86_64"
-    RECONFIGURE=
+    NEEDS_CONFIGURE=$LB/.needs-configure
+    if [[ -d "$SRC/.git" ]] && ! git_local rev-parse -q --verify base >/dev/null; then
+        die "$SRC has no 'base' tag (its first fetch was interrupted): remove $SRC and run build again"
+    fi
     if [[ ! -d "$SRC/.git" ]]; then
         need_space "fetch and patch Wine"
         wine_fetch "$SRC" "$STAGING"
@@ -163,10 +177,11 @@ cmd_build() {
     fi
     echo "==> Applying patches/series"
     apply_series
-    if [[ ! -f "$BUILD/Makefile" || -n "$RECONFIGURE" ]]; then
+    if [[ ! -f "$BUILD/Makefile" || -f "$NEEDS_CONFIGURE" ]]; then
         need_space "configure"
         mkdir -p "$BUILD"
         (cd "$BUILD" && wine_configure "$MP" "$SRC" "$INSTALL" --build=x86_64-apple-darwin)
+        rm -f "$NEEDS_CONFIGURE"
     fi
     echo "==> Building with $JOBS jobs"
     guarded "make" make -C "$BUILD" -j"$JOBS"
