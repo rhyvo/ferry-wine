@@ -62,11 +62,13 @@ macho_too_new() {
         minos=$(otool -arch x86_64 -l "$f" 2>/dev/null | awk '
             /cmd LC_BUILD_VERSION/ {b = 1} b && $1 == "minos" {print $2; exit}
             /cmd LC_VERSION_MIN_MACOSX/ {v = 1} v && $1 == "version" {print $2; exit}')
-        awk -v a="${minos:-unknown}" -v b="$max" 'BEGIN {
+        if awk -v a="${minos:-unknown}" -v b="$max" 'BEGIN {
             if (a == "unknown") exit 0
             split(a, x, "."); split(b, y, ".")
             for (i = 1; i <= 3; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 }
-            exit 1 }' && echo "${minos:-unknown} $f"
+            exit 1 }'; then
+            echo "${minos:-unknown} $f"
+        fi
     done
 }
 
