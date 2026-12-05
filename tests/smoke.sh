@@ -14,7 +14,7 @@ failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
-prefix=$(new_prefix)
+new_prefix prefix
 log="$prefix.log"
 _cleanup_dirs+=("$log")
 

@@ -15,7 +15,9 @@ _prefixes=()
 _cleanup() {
     local p
     for p in "${_prefixes[@]+"${_prefixes[@]}"}"; do
-        [[ -n "${WINESERVER:-}" ]] && WINEPREFIX="$p" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1
+        [[ -n "${WINESERVER:-}" ]] || continue
+        WINEPREFIX="$p" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1 || true
+        WINEPREFIX="$p" with_timeout 60 "$WINESERVER" -w >/dev/null 2>&1 || true
     done
     for p in "${_cleanup_dirs[@]+"${_cleanup_dirs[@]}"}"; do rm -rf "$p"; done
 }
@@ -49,13 +51,14 @@ use_engine() {
     fi
 }
 
-# new_prefix: prints the path of a new, empty, throwaway WINEPREFIX.
+# new_prefix <variable>: makes a new, empty, throwaway WINEPREFIX (removed on exit) and stores its
+# path in <variable>. Not `$(new_prefix)`: a subshell would lose the cleanup registration.
 new_prefix() {
     local p
     p=$(mktemp -d "$TEST_TMP/ferry-wine-prefix.XXXXXX")
     _cleanup_dirs+=("$p")
     _prefixes+=("$p")
-    echo "$p"
+    printf -v "$1" '%s' "$p"
 }
 
 # run_wine <prefix> <args…>: runs `wine <args…>` in that prefix under the safety rules above.
