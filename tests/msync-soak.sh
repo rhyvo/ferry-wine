@@ -4,7 +4,9 @@
 # processes for SOAK_STRESS_SECONDS. FAIL on any hang (its threads are sampled into the output),
 # crash or failure outside conformance.sh's FLAKY timing checks.
 # Usage: tests/msync-soak.sh <ferry-wine-*.tar.xz | folder> <tests folder> <syncstress.exe> <syncstress32.exe>
-# Env: SOAK_RUNS (default 25), SOAK_STRESS_SECONDS (default 1800), SOAK_TIMEOUT per run (default 600).
+# Env: SOAK_RUNS (default 25), SOAK_STRESS_SECONDS (default 1800), SOAK_TIMEOUT per run (default 600),
+#      SOAK_LOGS: folder that keeps the full log of every failed run (default: a new temp folder).
+# The runs log Wine's errors for sync, seh, server and module, so a crash shows why.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -16,7 +18,8 @@ use_engine "$ENGINE"
 RUNS=${SOAK_RUNS:-25}
 FLAKY=$(sed -n "s/^FLAKY='\(.*\)'$/\1/p" "$HERE/conformance.sh")
 if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
-export WINEMSYNC=1
+export WINEMSYNC=1 WINEDEBUG=-all,err+sync,err+seh,err+server,err+module
+LOGS=${SOAK_LOGS:-$(mktemp -d "$TEST_TMP/ferry-wine-soak-logs.XXXXXX")}; mkdir -p "$LOGS"
 
 failed=0
 new_prefix prefix
@@ -32,10 +35,17 @@ for arch in x86_64 i386; do
         summary=$(tr -d '\r' <"$log" | grep 'tests executed' | tail -n 1 | sed 's/^[0-9a-f]*://')
         n=$(sed -n 's/.* \([0-9][0-9]*\) failures\{0,1\}), .*/\1/p' <<<"$summary")
         f=$(tr -d '\r' <"$log" | grep -E 'Test failed|Test succeeded inside todo' | grep -cE "$FLAKY" || true)
-        if [[ $code -eq 124 ]]; then echo "FAIL: $arch run $i hung"; failed=1
-        elif [[ -z "$n" ]]; then echo "FAIL: $arch run $i crashed (exit $code)"; tr -d '\r' <"$log" | tail -n 15; failed=1
-        elif (( n - f > 0 )); then echo "FAIL: $arch run $i: $summary"; tr -d '\r' <"$log" | grep -E 'Test failed|inside todo'; failed=1
+        bad=
+        if [[ $code -eq 124 ]]; then bad="hung"
+        elif [[ -z "$n" ]]; then bad="crashed (exit $code)"
+        elif (( n - f > 0 )); then bad="$summary"
         else ok=$((ok + 1)); flaky=$((flaky + f)); fi
+        if [[ -n "$bad" ]]; then
+            failed=1
+            cp "$log" "$LOGS/$arch-run$i.log"
+            echo "FAIL: $arch run $i: $bad (full log: $LOGS/$arch-run$i.log)"
+            tr -d '\r' <"$log" | grep -E 'Test failed|inside todo|err:|msync|exception|tests executed' | sort | uniq -c | sort -rn | head -n 25
+        fi
         wait_wineserver "$prefix" || stop_prefix_processes "$prefix"
     done
     echo "$arch kernel32_test.exe sync with WINEMSYNC=1: $ok of $RUNS runs clean ($flaky FLAKY timing checks failed in all)"

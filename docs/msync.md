@@ -112,6 +112,12 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
   drops what a process still holds when it ends. `tests/msync-leak.sh` checks that objects in use,
   their peak, the highest index, the mutex list and wineserver's memory don't grow with the number
   of programs started; `WINEMSYNC_STATS=1` makes wineserver print those numbers when it exits.
+- **Terminated threads:** `TerminateThread` on a thread that is waiting in MSync (not in a server
+  wait) takes wineserver's "violent death" path, which waits until `kill(unix_tid, 0)` says the
+  thread is gone before signaling its handle. On macOS `unix_tid` is a Mach port name, not a pid, so
+  about one thread in a hundred matched some unrelated process and its handle wasn't signaled until
+  that process exited (kernel32's sync test hung on CI; a 300-run repro failed 3 times). With MSync
+  wineserver now signals at once; without it nothing changes.
 - New objects take the lowest slot freed since the last allocation (the source remembered only the
   most recently freed one, so the highest index crept up as the session went on).
 - wineserver's message thread unregisters a thread from every object before the signaled one

@@ -182,7 +182,18 @@ jobs:
       # Manual runs only (workflow_dispatch with soak): about 80 minutes.
       - name: MSync soak (kernel32 sync 25x per arch, 30-minute stress)
         if: inputs.soak
+        env:
+          SOAK_LOGS: ${{ runner.temp }}/soak-logs
         run: tests/msync-soak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
+
+      - name: Keep the logs of failed soak runs
+        if: failure() && inputs.soak
+        uses: actions/upload-artifact@v4
+        with:
+          name: msync-soak-logs
+          path: ${{ runner.temp }}/soak-logs
+          retention-days: 7
+          if-no-files-found: ignore
 
   # Only after the build and its tests pass, and only for a tag.
   publish:

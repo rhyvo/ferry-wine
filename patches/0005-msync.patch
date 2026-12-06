@@ -21,6 +21,9 @@ reply has a shm_idx field (msync sends an index instead of an fd). Ferry's chang
   request instead of a Mach message) and drops the rest when the process ends, so objects of
   exited programs don't keep their shared memory; WINEMSYNC_STATS=1 prints usage at exit;
 - slots are allocated from the lowest one freed, so the table doesn't creep upwards;
+- a terminated thread's handle is signaled at once on macOS with msync: wineserver checked that the
+  thread was dead with kill(unix_tid, 0), but unix_tid is a Mach port name there, and when a
+  process had that number the waiters waited until it exited (kernel32's sync test hung);
 - wait-all: an abandoned mutex no longer spins forever; putting back after a lost race restores
   each object as it was (a mutex the thread already owned stays owned) and wakes its waiters;
   the same object twice gives STATUS_INVALID_PARAMETER, as with ntsync;
@@ -2821,7 +2824,7 @@ index aecd793..715325b 100644
  
  
 diff --git a/server/thread.c b/server/thread.c
-index 3628baf..a82160a 100644
+index 3628baf..c704664 100644
 --- a/server/thread.c
 +++ b/server/thread.c
 @@ -58,6 +58,7 @@
@@ -2832,7 +2835,21 @@ index 3628baf..a82160a 100644
  #include "security.h"
  
  
-@@ -2423,6 +2424,7 @@ DECL_HANDLER(get_inproc_alert_fd)
+@@ -1589,6 +1590,13 @@ static void check_terminated( void *arg )
+     assert( thread->state == TERMINATED );
+ 
+     /* don't wake up until the thread is really dead, to avoid race conditions */
++#ifdef __APPLE__
++    /* On macOS unix_tid is a Mach port name in the client, not a pid: kill() can't tell whether
++     * the thread is dead, and finds an unrelated process whenever one has that number (about 1%
++     * of threads), which kept the thread's waiters waiting until that process exited. A thread
++     * in a server wait never comes here, but with msync a waiting thread does, so don't wait. */
++    if (!do_msync())
++#endif
+     if (thread->unix_tid != -1 && !kill( thread->unix_tid, 0 ))
+     {
+         thread->exit_poll = add_timeout_user( -TICKS_PER_SEC / 1000, check_terminated, thread );
+@@ -2423,6 +2431,7 @@ DECL_HANDLER(get_inproc_alert_fd)
      int fd;
  
      if ((fd = get_inproc_sync_fd( current->alert_sync )) < 0) set_error( STATUS_INVALID_PARAMETER );
