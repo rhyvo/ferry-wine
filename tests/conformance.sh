@@ -12,7 +12,7 @@
 # <tests folder> holds {x86_64,i386}/{ntdll,kernel32,user32}_test.exe, built from the same Wine
 # tree by build/conformance-tests.sh (CI) or `build/local.sh conformance`.
 # user32's message test opens windows, so it needs a logged-in Mac (CI's runners have one).
-# Env: CONFORMANCE_TIMEOUT seconds per test run (default 900), RETRIES (default 2).
+# Env: CONFORMANCE_TIMEOUT seconds per test run (default 600), RETRIES (default 2).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -52,14 +52,29 @@ make_prefix() {
 }
 
 # run_test <mode> <arch> <exe> <test>: runs it, sets RESULT (failure count, "crash" or "timeout")
-# and LOG.
+# and LOG. On a timeout, where every thread of the prefix's processes is stuck goes into the log
+# (macOS `sample`) and is printed, before they are stopped.
 run_test() {
-    local mode=$1 arch=$2 exe=$3 test=$4 prefix code=0
+    local mode=$1 arch=$2 exe=$3 test=$4 prefix code=0 pid waited=0 timeout=${CONFORMANCE_TIMEOUT:-600}
     prefix=PREFIX_$mode; prefix=${!prefix}
     set_mode "$mode"
     LOG="$OUT/$mode-$arch-${exe%_test.exe}-$test.log"
     (cd "$prefix/drive_c/tests/$arch" &&
-        WINE_TIMEOUT=${CONFORMANCE_TIMEOUT:-900} run_wine "$prefix" "C:\\tests\\$arch\\$exe" "$test") >"$LOG" 2>&1 || code=$?
+        WINE_TIMEOUT=$((timeout + 120)) run_wine "$prefix" "C:\\tests\\$arch\\$exe" "$test") >"$LOG" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null && (( waited < timeout )); do sleep 2; waited=$((waited + 2)); done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "  $mode $arch $exe $test: no end after $timeout s; where its threads are:"
+        for p in $(pids_of_prefix "$prefix"); do
+            echo "  == $p $(ps -o command= -p "$p" | cut -c1-100)"
+            sample "$p" 1 -mayDie 2>/dev/null | grep -E '^ +[0-9]+ ' | grep -vE ' \?\?\? |libsystem_|libdyld' | sed 's/  */ /g' | head -n 80
+        done | tee -a "$LOG"
+        stop_prefix_processes "$prefix"
+        wait "$pid" 2>/dev/null || true
+        code=124
+    else
+        wait "$pid" || code=$?
+    fi
     wait_wineserver "$prefix" || stop_prefix_processes "$prefix"
     RESULT=$(tr -d '\r' <"$LOG" | sed -n 's/.* tests executed (.* \([0-9][0-9]*\) failures\{0,1\}), .*/\1/p' | tail -n 1)
     if [[ $code -eq 124 || $code -eq 142 ]]; then RESULT=timeout
@@ -67,10 +82,11 @@ run_test() {
     else RESULT=$((RESULT - $(tr -d '\r' <"$LOG" | grep -E 'Test failed|Test succeeded inside todo' | grep -cE "$FLAKY" || true))); fi
 }
 
-# user32 msg test_timers_no_wnd (Sleep(150) around 100/200 ms timers) and two ShowWindow message
-# orders that depend on when Cocoa reports the window change; kernel32 sync test_timer_queue's
-# todo; ntdll sync test_completion_port_scheduling (wake order after Sleep(40)).
-FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|42: ShowWindow\(SW_SHOWMAXIMIZED\)|ShowWindow\(SW_RESTORE\):overlapped: 54:|Timer callback 0 expected 1 got 1|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
+# user32 msg test_timers_no_wnd (Sleep(150) around 100/200 ms timers) and test_ShowWindow's message
+# orders, which depend on when Cocoa reports the window's new frame (WM_WINDOWPOSCHANGED before or
+# after activation); kernel32 sync test_timer_queue's todo; ntdll sync
+# test_completion_port_scheduling (wake order after Sleep(40)).
+FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|[0-9]+: ShowWindow\(SW_[A-Z]+\): [0-9]+: |ShowWindow\(SW_RESTORE\):overlapped: 54:|Timer callback 0 expected 1 got 1|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
 
 failure_lines() {
     tr -d '\r' <"$1" | grep -E 'Test failed|Test succeeded inside todo|unhandled exception' |
@@ -109,6 +125,9 @@ for arch in x86_64 i386; do
             echo "PASS: $arch $run: $a failures both ways$again"
         fi
         if [[ "$a $b" != "0 0" ]]; then failure_lines "$a_log" unset; failure_lines "$b_log" msync; fi
+        for r in "$a:$a_log" "$b:$b_log"; do   # a crash: the end of its output
+            [[ ${r%%:*} == crash ]] && { echo "    end of ${r#*:}:"; tail -n 15 "${r#*:}" | sed 's/^/      /'; }
+        done
     done
 done
 

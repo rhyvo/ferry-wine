@@ -87,6 +87,14 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
   for nothing.
 - `NtReleaseMutant` returns the previous count as `1 - recursion count`, like the server path (it
   returned the recursion count); `NtReleaseSemaphore`'s limit check can't overflow.
+- **Signals:** the Mach message buffers and the object address list of a wait were per-thread
+  statics, which a signal handler running MSync code on the same thread (suspension, system APCs)
+  could overwrite mid-use; they are on the stack now. The page table lock is taken with signals
+  blocked, like Wine's `fd_cache_mutex`, so a thread suspended or killed while holding it can't
+  block the rest of the process.
+- A thread waiting for wineserver to take its registration spins, and now yields the CPU after a
+  short while, so on a machine with few cores many waiting threads can't keep wineserver's message
+  thread from running.
 - The shared memory page tables (in wineserver and in each program) are allocated once instead of
   grown with `realloc`, which another thread could be reading without a lock; the reply port of
   each shared memory request is freed; an index past 28 bits (the message format's limit) fails

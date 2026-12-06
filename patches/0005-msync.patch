@@ -24,6 +24,9 @@ reply has a shm_idx field (msync sends an index instead of an fd). Ferry's chang
 - a wait-any returns a signaled object before a queued user APC, as Windows and the server do;
 - NtReleaseMutant's previous count is 1 - recursion count, as on the server path;
 - NtReleaseSemaphore's limit check can't overflow;
+- message buffers are on the stack, not per-thread statics a signal handler could overwrite, and
+  the page table lock is taken with signals blocked (a suspended or killed thread can't hold it);
+- a thread waiting for wineserver to register its wait yields after a short spin;
 - the shared memory page tables are never reallocated (they were read without a lock while
   another thread could grow them), and the shm request's reply port is freed.
 Details: docs/msync.md.
@@ -62,10 +65,10 @@ index 6a2cd5f..b3415ff 100644
      init_files();
 diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
 new file mode 100644
-index 0000000..1d6855e
+index 0000000..b39c01b
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync.c
-@@ -0,0 +1,1154 @@
+@@ -0,0 +1,1170 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -116,7 +119,8 @@ index 0000000..1d6855e
 +#include <mach/semaphore.h>
 +#include <mach/mach_error.h>
 +#include <servers/bootstrap.h>
-+#include <os/lock.h>
++#include <pthread.h>
++#include <signal.h>
 +#include <AvailabilityMacros.h>
 +#include <dlfcn.h>
 +#include <sched.h>
@@ -288,9 +292,11 @@ index 0000000..1d6855e
 +{
 +    int i, is_mutex;
 +    mach_msg_return_t mr;
-+    __thread static mach_register_message_t message;
++    mach_register_message_t message;  /* on the stack: signal handlers may re-enter */
 +
 +    message.header.msgh_remote_port = server_port;
++    message.header.msgh_local_port = MACH_PORT_NULL;
++    message.header.msgh_voucher_port = MACH_PORT_NULL;
 +    message.header.msgh_bits = msgh_bits_send;
 +    message.header.msgh_id = msgh_id;
 +
@@ -328,9 +334,11 @@ index 0000000..1d6855e
 +{
 +    int i;
 +    mach_msg_return_t mr;
-+    __thread static mach_register_message_t message;
++    mach_register_message_t message;  /* on the stack: signal handlers may re-enter */
 +
 +    message.header.msgh_remote_port = server_port;
++    message.header.msgh_local_port = MACH_PORT_NULL;
++    message.header.msgh_voucher_port = MACH_PORT_NULL;
 +    message.header.msgh_bits = msgh_bits_send;
 +    message.header.msgh_id = msgh_id;
 +
@@ -429,6 +437,7 @@ index 0000000..1d6855e
 +{
 +    int ret, val;
 +    int *addr = shm_tid_map + tid;
++    unsigned int spins;
 +    ULONGLONG ns_timeleft = 0;
 +    mach_msg_return_t mr;
 +    unsigned int msgh_id;
@@ -441,13 +450,16 @@ index 0000000..1d6855e
 +    if (mr != MACH_MSG_SUCCESS)
 +        return STATUS_PENDING;
 +
-+    while (__atomic_load_n( addr, __ATOMIC_ACQUIRE ) == 2)
++    for (spins = 0; __atomic_load_n( addr, __ATOMIC_ACQUIRE ) == 2; spins++)
 +    {
 +        if (check_shm_contention( objs_shm, alert_obj_shm, count, tid ))
 +        {
 +            server_remove_wait( msgh_id, objs, objs_shm, alert_obj, alert_obj_shm, count );
 +            return STATUS_PENDING;
 +        }
++        /* wineserver's message thread must run for this to end: on a machine with few cores
++         * and many waiting threads, don't keep it off the CPU */
++        if (spins >= 256) sched_yield();
 +    }
 +
 +    do
@@ -570,15 +582,18 @@ index 0000000..1d6855e
 +    return (void *)map_address;
 +}
 +
-+static os_unfair_lock shm_addrs_lock = OS_UNFAIR_LOCK_INIT;
++/* taken with signals blocked (server_enter_uninterrupted_section), like fd_cache_mutex: a thread
++ * suspended or killed while holding it would otherwise block every other thread of the process */
++static pthread_mutex_t shm_addrs_mutex = PTHREAD_MUTEX_INITIALIZER;
 +
 +static void *get_shm_slow( unsigned int idx )
 +{
 +    int entry  = ((unsigned long long)idx * 16) / pagesize;
 +    int offset = ((unsigned long long)idx * 16) % pagesize;
 +    void *ret;
++    sigset_t sigset;
 +
-+    os_unfair_lock_lock( &shm_addrs_lock );
++    server_enter_uninterrupted_section( &shm_addrs_mutex, &sigset );
 +
 +    if (!shm_addrs[entry])
 +    {
@@ -594,7 +609,7 @@ index 0000000..1d6855e
 +
 +    ret = (void *)((unsigned long)shm_addrs[entry] + offset);
 +
-+    os_unfair_lock_unlock( &shm_addrs_lock );
++    server_leave_uninterrupted_section( &shm_addrs_mutex, &sigset );
 +
 +    return ret;
 +}
@@ -613,11 +628,13 @@ index 0000000..1d6855e
 +
 +void msync_close( int obj )
 +{
-+    static __thread mach_msg_header_t send_header;
++    mach_msg_header_t send_header;
 +    mach_msg_return_t mr;
 +
 +    TRACE( "obj=%d.\n", obj );
 +
++    send_header.msgh_local_port = MACH_PORT_NULL;
++    send_header.msgh_voucher_port = MACH_PORT_NULL;
 +    send_header.msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND);
 +    send_header.msgh_id = obj | (1 << 28);
 +    send_header.msgh_size = sizeof(send_header);
@@ -697,7 +714,7 @@ index 0000000..1d6855e
 +
 +static inline void signal_all( void *shm, unsigned int shm_idx )
 +{
-+    __thread static mach_msg_header_t send_header;
++    mach_msg_header_t send_header;
 +    struct event *event_obj = (struct event *)shm;
 +
 +    __ulock_wake( UL_COMPARE_AND_WAIT_SHARED | ULF_WAKE_ALL, shm, 0 );
@@ -705,6 +722,8 @@ index 0000000..1d6855e
 +    if (!__atomic_load_n( &event_obj->multiple_waiters, __ATOMIC_SEQ_CST ))
 +        return;
 +
++    send_header.msgh_local_port = MACH_PORT_NULL;
++    send_header.msgh_voucher_port = MACH_PORT_NULL;
 +    send_header.msgh_bits = msgh_bits_send;
 +    send_header.msgh_id = shm_idx;
 +    send_header.msgh_size = sizeof(send_header);
@@ -856,7 +875,7 @@ index 0000000..1d6855e
 +    static const LARGE_INTEGER zero = {0};
 +
 +    int current_tid = 0;
-+    static __thread void *objs_shm[MAXIMUM_WAIT_OBJECTS];
++    void *objs_shm[MAXIMUM_WAIT_OBJECTS];
 +    int *alert_obj_shm = NULL;
 +    LARGE_INTEGER now;
 +    int single_wait = 0;
