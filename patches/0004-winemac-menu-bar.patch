@@ -18,8 +18,11 @@ The menu bar doesn't change while one of its menus is open or being updated: a p
 redraws its menu bar from WM_INITMENUPOPUP otherwise had the open menu pulled from under it
 (a variant of menutest.exe that does this exited as View opened). The change waits until the menu closes.
 
-Titles lose their '&' mnemonic markers; a "\tCtrl+N" shortcut becomes a Command-N key
-equivalent for display only (menuHasKeyEquivalent: returns NO, so keys still go to the program).
+Titles lose their '&' mnemonic markers. A "\tCtrl+N" shortcut becomes a key equivalent that
+shows the Mac keys giving Ctrl+N in Wine: Wine's Command key is Alt by default, so Ctrl shows as
+Control (^N), or as Command (Cmd-N) when LeftCommandIsCtrl or RightCommandIsCtrl is on. Alt
+shows as Option when LeftOptionIsAlt or RightOptionIsAlt is on, else as Command; Shift as Shift.
+It is for display only (menuHasKeyEquivalent: returns NO, so keys still go to the program).
 
 HKCU\Software\Wine\Mac Driver\WindowsMenusInMenuBar ("y"/"n", default "y", read at start like
 the driver's other options) turns it off.
@@ -188,13 +191,16 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
     the user on-screen. That means it has a non-zero size and is not empty-
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -192,6 +192,50 @@ static void update_key_repeat(void)
+@@ -192,6 +192,62 @@ static void update_key_repeat(void)
      NtUserCallOneParam(delay > 0, NtUserCallOneParam_SetKeyboardAutoRepeat);
  }
  
 +/* A Windows menu item's text as a Mac title: "&File" becomes "File" and "&&" becomes "&". A
-+   "\tCtrl+N" shortcut leaves the title and becomes a Command-N key equivalent (Shift and Alt
-+   become Shift and Option), shown only: the Windows program handles its own shortcuts. */
++   "\tCtrl+N" shortcut leaves the title and becomes a key equivalent that shows the Mac keys
++   giving Ctrl+N in Wine: Ctrl is Control, or Command when a Command key is set to be Ctrl
++   (LeftCommandIsCtrl, RightCommandIsCtrl); Alt is Option when an Option key is set to be Alt
++   (LeftOptionIsAlt, RightOptionIsAlt), else Command, which is Alt by default; Shift is Shift. A
++   shortcut no Mac keys give is left out. It is shown only: the program handles its own keys. */
 +static NSString* mac_menu_title(NSString* text, NSString** key, NSEventModifierFlags* modifiers)
 +{
 +    NSMutableString* title = [NSMutableString string];
@@ -211,15 +217,24 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
 +        if (keys.count >= 2 && [keys.lastObject length] == 1 &&
 +            [keys.firstObject caseInsensitiveCompare:@"Ctrl"] == NSOrderedSame)
 +        {
-+            *modifiers = NSEventModifierFlagCommand;
++            NSEventModifierFlags alt = 0, flag;
++
++            if (left_option_is_alt || right_option_is_alt)
++                alt = NSEventModifierFlagOption;
++            else if (!left_command_is_ctrl || !right_command_is_ctrl)
++                alt = NSEventModifierFlagCommand;
++            *modifiers = (left_command_is_ctrl || right_command_is_ctrl) ? NSEventModifierFlagCommand
++                                                                         : NSEventModifierFlagControl;
 +            for (i = 1; i + 1 < keys.count; i++)
 +            {
 +                if ([keys[i] caseInsensitiveCompare:@"Shift"] == NSOrderedSame)
-+                    *modifiers |= NSEventModifierFlagShift;
++                    flag = NSEventModifierFlagShift;
 +                else if ([keys[i] caseInsensitiveCompare:@"Alt"] == NSOrderedSame)
-+                    *modifiers |= NSEventModifierFlagOption;
++                    flag = alt;
 +                else
-+                    break;
++                    flag = 0;
++                if (!flag || (*modifiers & flag)) break;  /* no Mac key for it, or the same key twice */
++                *modifiers |= flag;
 +            }
 +            if (i + 1 == keys.count)
 +                *key = [keys.lastObject lowercaseString];
@@ -239,7 +254,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
  static inline BOOL stage_manager_enabled(void)
  {
      /* There is no documented way to determine if Stage Manager is enabled,
-@@ -280,7 +324,7 @@ - (void) removeCALayerHostView:(CAContextID)contextId;
+@@ -280,7 +336,7 @@ - (void) removeCALayerHostView:(CAContextID)contextId;
  @end
  
  
@@ -248,7 +263,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
  
  @property (readwrite, nonatomic) BOOL disabled;
  @property (readwrite, nonatomic) BOOL noForeground;
-@@ -306,6 +350,8 @@ @interface WineWindow ()
+@@ -306,6 +362,8 @@ @interface WineWindow ()
  
  @property (retain, nonatomic) CAShapeLayer* contentViewMaskLayer;
  
@@ -257,7 +272,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
      - (void) setShape:(CGPathRef)newShape;
  
      - (void) updateForGLSubviews;
-@@ -871,6 +917,7 @@ @implementation WineWindow
+@@ -871,6 +929,7 @@ @implementation WineWindow
      @synthesize usePerPixelAlpha;
      @synthesize ime_update, commandDone;
      @synthesize contentViewMaskLayer;
@@ -265,7 +280,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
  
      + (WineWindow*) createWindowWithFeatures:(const struct macdrv_window_features*)wf
                                   windowFrame:(NSRect)window_frame
-@@ -958,6 +1005,7 @@ - (void) dealloc
+@@ -958,6 +1017,7 @@ - (void) dealloc
          [latentChildWindows release];
          [latentParentWindow release];
          [contentViewMaskLayer release];
@@ -273,7 +288,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
          [super dealloc];
      }
  
-@@ -2622,6 +2670,111 @@ - (void) applicationDidUnhide
+@@ -2622,6 +2682,111 @@ - (void) applicationDidUnhide
      }
  
  
@@ -385,7 +400,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
      /*
       * ---------- NSWindowDelegate methods ----------
       */
-@@ -3087,8 +3240,10 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
+@@ -3087,8 +3252,10 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
  {
      OnMainThread(^{
          window.closing = TRUE;
@@ -396,7 +411,7 @@ Tested by tests/menubar.sh with tests/programs/menutest.c.
      });
      [window.queue discardEventsMatchingMask:-1 forWindow:window];
      [window release];
-@@ -3155,6 +3310,23 @@ void macdrv_set_cocoa_window_title(WineWindow *window, const unsigned short* tit
+@@ -3155,6 +3322,23 @@ void macdrv_set_cocoa_window_title(WineWindow *window, const unsigned short* tit
  }
  }
  

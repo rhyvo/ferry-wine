@@ -70,9 +70,10 @@ menus=$(program_menus)
 if [[ "$menus" == "File View Help"* ]]; then pass "(a) the menu bar shows File, View, Help after the application menu: $menus"
 else fail "(a) the menu bar shows '$menus' after the application menu, expected File, View, Help first"; fi
 
-# (b) File: New with ⌘N, a separator, Exit.
+# (b) File: New, a separator, Exit. Its Ctrl+N shows as ⌃N: by default Wine's Command key is Alt,
+#     so ⌃N is the key that works (with LeftCommandIsCtrl it is ⌘N, see (i)).
 items=$(mb items "$pid" File 2>&1 || true)
-if [[ "$(cut -f1,4 <<<"$items")" == $'New\t⌘N\n\t\nExit\t' ]]; then pass "(b) File shows New ⌘N, a separator, Exit"
+if [[ "$(cut -f1,4 <<<"$items")" == $'New\t⌃N\n\t\nExit\t' ]]; then pass "(b) File shows New ⌃N, a separator, Exit"
 else fail "(b) File shows: $(tr '\t\n' ' |' <<<"$items")"; fi
 
 # (c) Help > About is disabled.
@@ -115,6 +116,15 @@ items=$(mb items "$pid" Help 2>&1 || true)
 if grep -q $'^Logo\t' <<<"$items" && ! grep -q $'^\t' <<<"$items"; then pass "(g) Help shows Logo and no empty item"
 else fail "(g) Help shows: $(tr '\t\n' ' |' <<<"$items")"; fi
 if kill -0 "$pid" 2>/dev/null; then pass "(g) menutest is still running"; else fail "(g) menutest exited"; fi
+
+# (i) With LeftCommandIsCtrl=y the Command key is Ctrl, so Ctrl+N shows as ⌘N.
+stop_prefix_processes "$prefix" >/dev/null
+WINE_TIMEOUT=120 run_wine "$prefix" reg add 'HKCU\Software\Wine\Mac Driver' /v LeftCommandIsCtrl /t REG_SZ /d y /f >/dev/null 2>&1
+start_menutest
+wait_until 10 has_menu File || true
+items=$(mb items "$pid" File 2>&1 || true)
+if [[ "$(head -n 1 <<<"$items" | cut -f1,4)" == $'New\t⌘N' ]]; then pass "(i) with LeftCommandIsCtrl=y File shows New ⌘N"
+else fail "(i) with LeftCommandIsCtrl=y File shows: $(tr '\t\n' ' |' <<<"$items")"; fi
 
 # (h) With WindowsMenusInMenuBar=n the program's menus stay out of the menu bar.
 stop_prefix_processes "$prefix" >/dev/null
