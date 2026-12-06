@@ -5,20 +5,28 @@ on:
     tags: ['*-ferry*']
   workflow_dispatch:
 
-permissions:
-  contents: write
+# The build job runs a lot of downloaded code (MacPorts' source builds, Wine's build, Wine Gecko
+# and Mono, Windows programs under Wine), so its token can only read. Publishing is a job of its
+# own, the only one that can write.
+permissions: {}
 
 jobs:
   build:
     # Intel runner: builds and tests x86_64 natively (see README, "How it's built").
     runs-on: macos-15-intel
     timeout-minutes: 360
-    env:
-      GH_TOKEN: ${{ github.token }}
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Work out the release tag
+        id: tag
         run: |
           version=$(tr -d '[:space:]' < VERSION)
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -28,6 +36,7 @@ jobs:
             tag=$version-dev
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
+          printf 'tag=%s\nversion=%s\n' "$tag" "$version" >> "$GITHUB_OUTPUT"
 
       # MacPorts with the dependencies takes ~80 minutes to build, so /opt/local is cached as a tar
       # (sudo keeps root ownership), keyed on the pins in build/pins.env, build/macports.sh and build/common.sh.
@@ -120,10 +129,9 @@ jobs:
       - name: Package
         run: build/package.sh "$TAG"
 
-      # Runs that publish nothing (workflow_dispatch) keep the archive for a few days, for manual
+      # The publish job takes the archive from here. Every run keeps it for a few days, for manual
       # tests such as tests/steam-window.sh (gh run download).
-      - name: Upload the archive (non-tag runs)
-        if: github.ref_type != 'tag'
+      - name: Upload the archive
         uses: actions/upload-artifact@v4
         with:
           name: ferry-wine-${{ env.TAG }}-macos-x64
@@ -134,7 +142,9 @@ jobs:
       # Windows test programs, built with Wine's mingw before MacPorts is hidden below.
       - name: Build the test programs
         run: |
-          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c
+          # Not large address aware whatever the toolchain's default, so only WINE_LARGE_ADDRESS_AWARE can give it 4 GB.
+          # (lld's MinGW driver has no --disable-large-address-aware; -Xlink passes the switch to its PE linker.)
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -Wl,-Xlink=-largeaddressaware:no -o "$RUNNER_TEMP/laa.exe" tests/programs/laa.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/vkcheck.exe" tests/programs/vkcheck.c
           # tests/menubar.sh is manual (it needs a display and Accessibility); this only checks menutest.c builds.
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
@@ -148,9 +158,27 @@ jobs:
       - name: 4 GB switch test (WINE_LARGE_ADDRESS_AWARE)
         run: tests/laa.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/laa.exe"
 
+  # Only after the build and its tests pass, and only for a tag.
+  publish:
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ferry-wine-${{ needs.build.outputs.tag }}-macos-x64
+          path: out
+
       - name: Publish pre-release
-        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           gh release create "$TAG" "out/ferry-wine-$TAG-macos-x64.tar.xz" \
             --prerelease --verify-tag --title "$TAG" \
-            --notes "Wine Staging $(cat VERSION) for macOS (x86_64; runs on Intel Macs and through Rosetta on Apple silicon), built from this repository at $TAG. A pre-release: not offered by Ferry until it passes the engine checklist."
+            --notes "Wine Staging $VERSION for macOS (x86_64; runs on Intel Macs and through Rosetta on Apple silicon), built from this repository at $TAG. A pre-release: not offered by Ferry until it passes the engine checklist."

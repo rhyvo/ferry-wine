@@ -2,8 +2,9 @@
 # Tests WINE_LARGE_ADDRESS_AWARE=1 (patches/0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch): it makes a
 # 32-bit program large address aware, so it can use up to 4 GB.
 # Usage: tests/laa.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <laa.exe>
-# laa.exe is tests/programs/laa.c built with Wine's mingw, without --large-address-aware:
-#   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o laa.exe tests/programs/laa.c
+# laa.exe is tests/programs/laa.c built with Wine's mingw, explicitly not large address aware
+# (lld's MinGW driver has no --disable-large-address-aware; -Xlink passes the switch to its PE linker):
+#   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -Wl,-Xlink=-largeaddressaware:no -o laa.exe tests/programs/laa.c
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)

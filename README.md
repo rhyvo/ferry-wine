@@ -20,19 +20,23 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `tests/steam-window.sh` | Manual test, needs a display: installs Steam in a throwaway prefix, starts it with Ferry's arguments and checks that the "Sign in to Steam" window shows content (patch 0002), measured by `tests/wincheck.swift`. `tests/programs/proclist.c` and `winlist.c` can record every process's full command line and the window list while it runs. |
 | `tests/menubar.sh` | Manual test, needs a display and Accessibility permission for the shell: runs `tests/programs/menutest.c` (32-bit) in a throwaway prefix and checks its menus in the Mac menu bar (patch 0004) through `tests/menubar.swift`. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
+| `.github/workflows/follow-staging.yml` | Daily check for a new Wine Staging in Gcenx's recipe: bumps `VERSION` and the pin, checks the patches still apply and tags the new release (see "Releases"). |
+| `docs/` | Notes behind the patches, such as `docs/steam-window-findings.md` (patch 0002). |
 
 ## Ferry's patches
 
 | Patch | What it does |
 |---|---|
 | `0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch` | `WINE_LARGE_ADDRESS_AWARE=1` makes 32-bit programs large address aware, so they can use up to 4 GB. |
-| `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=inprocess` uses `--in-process-gpu` instead of `--single-process`; `FERRY_STEAM_CEF=off` turns it off. Each time it applies, one WARN line goes to the log (channel `process`); `WINEDEBUG=trace+process` adds the full command line. Why: `docs/steam-window-findings.md`. |
+| `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=inprocess` uses `--in-process-gpu` instead of `--single-process`; `FERRY_STEAM_CEF=off` turns it off. Each time it applies, it logs one WARN line (channel `process`). Wine logs only errors and fixmes by default, so the line shows only with `WINEDEBUG=warn+process` (not in Ferry's usual logs); `WINEDEBUG=trace+process` adds the full command line. Why: `docs/steam-window-findings.md`. |
 | `0003-ntdll-vulkan-driver-files.patch` | Vulkan (MoltenVK) works from the archive on any Mac: unless `VK_DRIVER_FILES` or `VK_ICD_FILENAMES` is set, Wine points the Vulkan loader at the engine's own `share/vulkan/icd.d/MoltenVK_icd.json`, found from where Wine is installed. Without it the bundled loader only searched its build machine's MacPorts folders. |
 | `0004-winemac-menu-bar.patch` | A Windows program's menus show in the Mac menu bar, after the application menu, while its window is key. Opening one sends `WM_INITMENUPOPUP` first, so checks and greyed items are current; choosing an item sends `WM_COMMAND`. `Ctrl+X` shortcuts show the Mac keys that give them in Wine: `⌃X` by default, `⌘X` with `LeftCommandIsCtrl`/`RightCommandIsCtrl` (display only). `HKCU\Software\Wine\Mac Driver\WindowsMenusInMenuBar` = `n` turns it off (default `y`). |
 
 ## Releases
 
 Each release is named for its Wine Staging base plus a Ferry revision, e.g. `11.23-ferry1`. Pushing a tag like that builds the engine, runs `tests/smoke.sh`, and publishes `ferry-wine-<tag>-macos-x64.tar.xz` as a **pre-release**. Ferry ignores pre-releases; a build becomes a normal release only after it passes the engine checklist on a Mac.
+
+New Wine Staging releases are picked up automatically. Once a day `follow-staging.yml` looks at Gcenx's macports-wine; when its `wine-staging` is newer than `VERSION` (release candidates are skipped), it bumps `VERSION` and `MACPORTS_WINE_COMMIT`, checks that Wine Staging, `build/upstream-patches/` and `patches/series` still apply, and pushes the tag `<version>-ferry1`, which builds a pre-release like any other. If a patch no longer applies, or Gcenx's recipe changed its configure options or patch files (which `build/common.sh` and `build/upstream-patches/` copy by hand), it opens an issue instead and nothing is tagged.
 
 The archive has the same layout as Gcenx's `wine-staging-*-macos-x64.tar.xz`:
 
@@ -85,7 +89,7 @@ build/local.sh rebuild         # after changing patches/series or a patch: rebui
 build/local.sh package         # ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz, laid out like CI's (about 6 minutes)
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/vkcheck.exe tests/programs/vkcheck.c
 tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/vkcheck.exe
-~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/laa.exe tests/programs/laa.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -Wl,-Xlink=-largeaddressaware:no -o /tmp/laa.exe tests/programs/laa.c
 tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/menutest.exe tests/programs/menutest.c
 tests/menubar.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/menutest.exe
