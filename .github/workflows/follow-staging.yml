@@ -1,0 +1,152 @@
+name: Follow Wine Staging
+
+# Daily: when Gcenx's macports-wine carries a newer wine-staging than VERSION, bump VERSION and the
+# macports-wine pin together, check that patches/series still applies on the new source and, if it
+# does, push the tag <new>-ferry1 (which builds and publishes a pre-release). If a patch no longer
+# applies, open an issue that names it.
+#
+# dry_run: does everything on the branch it runs on (bump, patch check, commit and push to that
+# branch) but only prints the tag it would push or the issue it would open.
+
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Bump and check on this branch, but only print the tag or issue (nothing is tagged or opened)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # push the bump commit and the tag
+  issues: write     # open the issue when a patch no longer applies
+  actions: write    # start build.yml on the new tag (a tag pushed with GITHUB_TOKEN triggers nothing by itself)
+
+concurrency:
+  group: follow-staging
+  cancel-in-progress: false
+
+jobs:
+  follow:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # The version of subport wine-staging in Gcenx/macports-wine's Portfile at its default branch's
+      # newest commit (Wine Staging has the same version as Wine). The recipe and the version travel
+      # together, so that commit is what MACPORTS_WINE_COMMIT is bumped to.
+      - name: Find the newest wine-staging
+        id: find
+        run: |
+          current=$(tr -d '[:space:]' < VERSION)
+          commit=$(gh api repos/Gcenx/macports-wine/commits/HEAD --jq .sha)
+          portfile=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/Gcenx/macports-wine/contents/emulators/wine-devel/Portfile?ref=$commit")
+          newest=$(awk '$1 == "github.setup" { print $4; exit }' <<<"$portfile")
+          [[ "$newest" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::Can't read a version from the Portfile at $commit (got '$newest')"; exit 1; }
+          echo "VERSION is $current; macports-wine $commit has wine-staging $newest"
+          if [[ "$newest" != "$current" && "$(printf '%s\n%s\n' "$current" "$newest" | sort -V | tail -1)" == "$newest" ]]; then
+            echo "newer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No newer version: nothing to do."
+            echo "newer=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Bump VERSION and the macports-wine pin
+        if: steps.find.outputs.newer == 'true'
+        run: |
+          echo "${{ steps.find.outputs.newest }}" > VERSION
+          sed -i "s/^MACPORTS_WINE_COMMIT=.*/MACPORTS_WINE_COMMIT=${{ steps.find.outputs.commit }}/" build/pins.env
+          git diff --stat
+
+      # Fetches and patches the source the way build/build.sh does (build/common.sh), without
+      # compiling: Wine Staging, build/upstream-patches, then patches/series one patch at a time.
+      - name: Check that the patches apply
+        id: check
+        if: steps.find.outputs.newer == 'true'
+        run: |
+          set -uo pipefail
+          . build/common.sh
+          work=$RUNNER_TEMP/patch-check
+          export GIT_CEILING_DIRECTORIES=$work
+          mkdir -p "$work"
+          fail() {
+            echo "result=failed" >> "$GITHUB_OUTPUT"
+            echo "failed=$1" >> "$GITHUB_OUTPUT"
+            tail -n 40 "$2" > "$RUNNER_TEMP/failure.txt"
+            echo "::error::$1 does not apply on Wine Staging $FERRY_VERSION"
+            cat "$RUNNER_TEMP/failure.txt"
+            exit 0
+          }
+          if ! wine_fetch "$work/wine" "$work/staging" > "$work/fetch.log" 2>&1; then
+            fail "fetching Wine and Wine Staging $FERRY_VERSION (are the tags published?)" "$work/fetch.log"
+          fi
+          if ! wine_apply_base "$work/wine" "$work/staging" > "$work/base.log" 2>&1; then
+            step=$(grep -E '^(    |==> Applying)' "$work/base.log" | tail -n 1 | sed 's/^[ =>]*//')
+            fail "${step:-Wine Staging} (the base, before patches/series)" "$work/base.log"
+          fi
+          while IFS= read -r patch; do
+            echo "    $(basename "$patch")"
+            if ! (cd "$work/wine" && git apply --whitespace=nowarn "$patch") > "$work/series.log" 2>&1; then
+              fail "patches/$(basename "$patch")" "$work/series.log"
+            fi
+          done < <(series_patches)
+          echo "All of patches/series applies on Wine Staging $FERRY_VERSION."
+          echo "result=ok" >> "$GITHUB_OUTPUT"
+
+      - name: Commit the bump and push the tag
+        if: steps.check.outputs.result == 'ok'
+        run: |
+          new=${{ steps.find.outputs.newest }}
+          tag=$new-ferry1
+          git config user.name Rhyvo
+          git config user.email 208987291+rhyvo@users.noreply.github.com
+          git commit -am "Follow Wine Staging $new (macports-wine ${{ steps.find.outputs.commit }})"
+          git push origin "HEAD:$GITHUB_REF_NAME"
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "DRY RUN: would push tag $tag at $(git rev-parse --short HEAD) and start Build on it. Nothing tagged."
+            exit 0
+          fi
+          git tag "$tag"
+          git push origin "refs/tags/$tag"
+          # A tag pushed with GITHUB_TOKEN doesn't start the tag-triggered Build. workflow_dispatch
+          # started with GITHUB_TOKEN does run, so start Build.yml on the tag: its "publish" step
+          # runs for any run whose ref is a tag, so this publishes the pre-release.
+          gh workflow run build.yml --ref "$tag"
+          echo "Pushed $tag and started Build on it."
+
+      - name: Report the patch that failed
+        if: steps.check.outputs.result == 'failed'
+        run: |
+          new=${{ steps.find.outputs.newest }}
+          title="Ferry's patches don't apply on Wine Staging $new"
+          {
+            echo "The daily check found Wine Staging $new (macports-wine \`${{ steps.find.outputs.commit }}\`), but this does not apply on it:"
+            echo
+            echo "**${{ steps.check.outputs.failed }}**"
+            echo
+            echo '```'
+            cat "$RUNNER_TEMP/failure.txt"
+            echo '```'
+            echo
+            echo "VERSION stays at ${{ steps.find.outputs.current }}. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          } > "$RUNNER_TEMP/issue.md"
+          if [[ "$DRY_RUN" == true ]]; then
+            echo "DRY RUN: would open an issue in $GITHUB_REPOSITORY. Nothing opened."
+            echo "Title: $title"
+            cat "$RUNNER_TEMP/issue.md"
+            exit 0
+          fi
+          # One issue per version: the check runs daily until someone fixes the patch.
+          if gh issue list --state open --search "\"$title\" in:title" --json title --jq '.[].title' | grep -qxF "$title"; then
+            echo "An issue titled '$title' is already open."
+            exit 0
+          fi
+          gh issue create --title "$title" --body-file "$RUNNER_TEMP/issue.md"
