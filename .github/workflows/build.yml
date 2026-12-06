@@ -9,6 +9,10 @@ on:
         description: 'Also run tests/msync-soak.sh (kernel32 sync 25x per arch with MSync, then a 30-minute 16x8 stress run)'
         type: boolean
         default: false
+      soak_baseline:
+        description: 'With soak: also run kernel32 sync 25x per arch without MSync, for comparison'
+        type: boolean
+        default: false
 
 # The build job runs a lot of downloaded code (MacPorts' source builds, Wine's build, Wine Gecko
 # and Mono, Windows programs under Wine), so its token can only read. Publishing is a job of its
@@ -184,6 +188,7 @@ jobs:
         if: inputs.soak
         env:
           SOAK_LOGS: ${{ runner.temp }}/soak-logs
+          SOAK_BASELINE: ${{ inputs.soak_baseline && '1' || '' }}
         run: tests/msync-soak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
 
       - name: Keep the logs of failed soak runs
