@@ -205,7 +205,8 @@ static void op_wait_all(struct worker *w)
 
 static DWORD WINAPI abandon_thread(void *arg)
 {
-    if (WaitForSingleObject(arg, LONG_WAIT) != WAIT_OBJECT_0) fail("abandon: first wait failed");
+    DWORD r = WaitForSingleObject(arg, LONG_WAIT);
+    if (r != WAIT_OBJECT_0) fail("abandon: a new mutex's first wait returned %#lx (error %lu)", r, GetLastError());
     return 7;   /* exits owning the mutex */
 }
 
@@ -223,26 +224,30 @@ static void op_abandoned(struct worker *w)
         if (mode == 0)
         {
             r = wait(w, 1, &m, FALSE, "abandoned mutex");
-            if (r != WAIT_ABANDONED_0) fail("abandoned mutex: wait returned %#lx", r);
+            if (r != WAIT_ABANDONED_0 && r != WAIT_TIMEOUT) fail("abandoned mutex: wait returned %#lx", r);
         }
         else if (mode == 1)   /* wait-any: index 1 */
         {
             HANDLE any[2] = { CreateEventA(NULL, FALSE, FALSE, NULL), m };
             r = wait(w, 2, any, FALSE, "abandoned mutex, wait-any");
-            if (r != WAIT_ABANDONED_0 + 1) fail("abandoned mutex in wait-any: returned %#lx", r);
+            if (r != WAIT_ABANDONED_0 + 1 && r != WAIT_TIMEOUT) fail("abandoned mutex in wait-any: returned %#lx", r);
             CloseHandle(any[0]);
         }
         else                  /* wait-all */
         {
             h[1] = m;
             r = wait(w, 2, h, TRUE, "abandoned mutex, wait-all");
-            if (r < WAIT_ABANDONED_0 || r > WAIT_ABANDONED_0 + 1) fail("abandoned mutex in wait-all: returned %#lx", r);
+            if ((r < WAIT_ABANDONED_0 || r > WAIT_ABANDONED_0 + 1) && r != WAIT_TIMEOUT) fail("abandoned mutex in wait-all: returned %#lx", r);
         }
+        if (r == WAIT_TIMEOUT || r == WAIT_FAILED) goto done;   /* run ending (or already failed) */
         if (!ReleaseMutex(m)) fail("abandoned mutex: ReleaseMutex failed, error %lu", GetLastError());
         r = WaitForSingleObject(m, 0);
         if (r != WAIT_OBJECT_0) fail("mutex still abandoned after release: %#lx", r);
         else ReleaseMutex(m);
     }
+    /* at the end of the run wait() gives up early: still let the thread finish before closing m */
+    else if (WaitForSingleObject(t, LONG_WAIT) != WAIT_OBJECT_0) fail("abandon: thread didn't end");
+done:
     CloseHandle(t);
     CloseHandle(m);
     CloseHandle(h[0]);
@@ -255,7 +260,8 @@ static void op_64(struct worker *w)
     /* wait-any on 64 auto-reset events: exactly the one set */
     SetEvent(w->events[k]);
     r = wait(w, 64, w->events, FALSE, "64-object wait-any");
-    if (r != WAIT_TIMEOUT && r != WAIT_FAILED && r != WAIT_OBJECT_0 + k) fail("64-object wait-any: set %lu, got %#lx", k, r);
+    if (r == WAIT_TIMEOUT || r == WAIT_FAILED) { ResetEvent(w->events[k]); return; }   /* run ending */
+    if (r != WAIT_OBJECT_0 + k) fail("64-object wait-any: set %lu, got %#lx", k, r);
     if ((r = WaitForSingleObject(w->events[k], 0)) != WAIT_TIMEOUT) fail("auto-reset event %lu still signaled (%#lx)", k, r);
 
     /* wait-all on 64 manual events: times out with one unset, succeeds with all set */
