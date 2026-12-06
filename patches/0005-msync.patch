@@ -16,7 +16,11 @@ reply has a shm_idx field (msync sends an index instead of an fd). Ferry's chang
   stopping when their own WINEMSYNC differs.
 - a thread's exit no longer close()s its alert index as if it were an fd;
 - a mutex whose handles are all closed stays on wineserver's list until programs release it, so
-  a waiter still gets it abandoned when its owner dies;
+  a waiter still gets it abandoned when its owner dies; the entry goes when its slot is reused;
+- wineserver counts each process's references (programs release them with a new msync_release
+  request instead of a Mach message) and drops the rest when the process ends, so objects of
+  exited programs don't keep their shared memory; WINEMSYNC_STATS=1 prints usage at exit;
+- slots are allocated from the lowest one freed, so the table doesn't creep upwards;
 - wait-all: an abandoned mutex no longer spins forever; putting back after a lost race restores
   each object as it was (a mutex the thread already owned stays owned) and wakes its waiters;
   the same object twice gives STATUS_INVALID_PARAMETER, as with ntsync;
@@ -65,10 +69,10 @@ index 6a2cd5f..b3415ff 100644
      init_files();
 diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
 new file mode 100644
-index 0000000..b39c01b
+index 0000000..99acbfd
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync.c
-@@ -0,0 +1,1170 @@
+@@ -0,0 +1,1163 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -626,25 +630,18 @@ index 0000000..b39c01b
 +    return (void *)((unsigned long)shm_addrs[entry] + offset);
 +}
 +
++/* Through wineserver, which counts each process's references, so that it can drop the ones a
++ * process still holds when it exits. */
 +void msync_close( int obj )
 +{
-+    mach_msg_header_t send_header;
-+    mach_msg_return_t mr;
-+
 +    TRACE( "obj=%d.\n", obj );
 +
-+    send_header.msgh_local_port = MACH_PORT_NULL;
-+    send_header.msgh_voucher_port = MACH_PORT_NULL;
-+    send_header.msgh_bits = MACH_MSGH_BITS_REMOTE(MACH_MSG_TYPE_COPY_SEND);
-+    send_header.msgh_id = obj | (1 << 28);
-+    send_header.msgh_size = sizeof(send_header);
-+    send_header.msgh_remote_port = server_port;
-+
-+    mr = mach_msg2( &send_header, MACH_SEND_MSG, send_header.msgh_size,
-+                    0, MACH_PORT_NULL, MACH_MSG_TIMEOUT_NONE, 0);
-+
-+    if (mr != MACH_MSG_SUCCESS)
-+        ERR( "Failed to send message to server to close msync object %d: %#x\n", obj, mr );
++    SERVER_START_REQ( msync_release )
++    {
++        req->shm_idx = obj;
++        wine_server_call( req );
++    }
++    SERVER_END_REQ;
 +}
 +
 +void msync_init(void)
@@ -1440,7 +1437,7 @@ index 0dd5395..ba05306 100644
  	named_pipe.c \
  	object.c \
 diff --git a/server/inproc_sync.c b/server/inproc_sync.c
-index 522d9a4..5f78298 100644
+index 522d9a4..ca57fd8 100644
 --- a/server/inproc_sync.c
 +++ b/server/inproc_sync.c
 @@ -32,6 +32,7 @@
@@ -1617,7 +1614,7 @@ index 522d9a4..5f78298 100644
 +    if (sync->ops == &inproc_sync_ops)
 +    {
 +        struct inproc_sync *inproc = (struct inproc_sync *)sync;
-+        msync_grab_object( inproc->msync );
++        msync_grab_object( inproc->msync, current->process );
 +        *type = inproc->type;
 +        shm_idx = (int)inproc->msync->shm_idx;
 +    }
@@ -1661,10 +1658,10 @@ index 46419a0..19127ce 100644
      set_current_time();
 diff --git a/server/msync.c b/server/msync.c
 new file mode 100644
-index 0000000..eecf641
+index 0000000..d3d372f
 --- /dev/null
 +++ b/server/msync.c
-@@ -0,0 +1,872 @@
+@@ -0,0 +1,1026 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -1723,7 +1720,9 @@ index 0000000..eecf641
 +#include "winternl.h"
 +
 +#include "handle.h"
++#include "process.h"
 +#include "request.h"
++#include "thread.h"
 +#include "msync.h"
 +
 +#define UL_COMPARE_AND_WAIT_SHARED  0x3
@@ -2044,7 +2043,12 @@ index 0000000..eecf641
 +};
 +
 +static unsigned int last_allocated_idx = 1;
++/* lowest index freed since the last allocation (the message thread frees, the main thread
++ * allocates), so freed slots are used again before the table grows */
 +static unsigned int last_destroyed_idx = UINT32_MAX;
++
++/* WINEMSYNC_STATS=1: wineserver prints these when it exits (tests/msync-leak.sh) */
++static unsigned int stat_in_use, stat_peak, stat_highest, stat_mutex_entries;
 +
 +static inline void destroy_all_internal( unsigned int shm_idx )
 +{
@@ -2059,7 +2063,13 @@ index 0000000..eecf641
 +
 +    refcount = __atomic_sub_fetch( &obj->refcount, 1, __ATOMIC_SEQ_CST );
 +
-+    if (!refcount) last_destroyed_idx = shm_idx;
++    if (!refcount)
++    {
++        unsigned int lowest = __atomic_load_n( &last_destroyed_idx, __ATOMIC_SEQ_CST );
++        while (shm_idx < lowest &&
++               !__atomic_compare_exchange_n( &last_destroyed_idx, &lowest, shm_idx, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST ));
++        __atomic_sub_fetch( &stat_in_use, 1, __ATOMIC_SEQ_CST );
++    }
 +}
 +
 +/*
@@ -2220,6 +2230,12 @@ index 0000000..eecf641
 +    msync_state = 0;
 +}
 +
++static void print_stats(void)
++{
++    fprintf( stderr, "msync: stats: %u objects in use (peak %u), highest index %u, %u mutex entries\n",
++             __atomic_load_n( &stat_in_use, __ATOMIC_SEQ_CST ), stat_peak, stat_highest, stat_mutex_entries );
++}
++
 +static void set_thread_policy_qos( mach_port_t mach_thread_id )
 +{
 +    thread_extended_policy_data_t extended_policy;
@@ -2351,6 +2367,7 @@ index 0000000..eecf641
 +    set_thread_policy_qos( pthread_mach_thread_np( message_thread )) ;
 +
 +    msync_state = 1;
++    if (getenv( "WINEMSYNC_STATS" )) atexit( print_stats );
 +    fprintf( stderr, "msync: up and running.\n" );
 +    return;
 +
@@ -2360,7 +2377,22 @@ index 0000000..eecf641
 +    receive_port = MACH_PORT_NULL;
 +}
 +
++/* Destroyed mutexes stay on mutex_list while programs still reference them (see msync_destroy);
++ * this finds them by index, so each is freed at the latest when its slot is used again. */
++static struct msync **destroyed_mutexes;
++static unsigned int destroyed_mutexes_size;
 +static struct list mutex_list = LIST_INIT(mutex_list);
++
++static void free_destroyed_mutex( unsigned int idx )
++{
++    struct msync *msync;
++
++    if (idx >= destroyed_mutexes_size || !(msync = destroyed_mutexes[idx])) return;
++    destroyed_mutexes[idx] = NULL;
++    list_remove( &msync->mutex_entry );
++    stat_mutex_entries--;
++    free( msync );
++}
 +
 +void msync_destroy( struct msync *msync )
 +{
@@ -2371,10 +2403,28 @@ index 0000000..eecf641
 +    /* A mutex can outlive its last handle: threads still waiting on it hold references in their
 +     * processes. It stays in mutex_list, so that if its owner dies the waiters still see it
 +     * abandoned; msync_abandon_mutexes() frees it once its shared memory is released. */
-+    if (shm->msync_type == MSYNC_MUTEX)
-+        msync->destroyed = 1;
-+    else
++    if (shm->msync_type != MSYNC_MUTEX)
++    {
 +        free( msync );
++        return;
++    }
++    if (msync->shm_idx >= destroyed_mutexes_size)
++    {
++        unsigned int size = max( destroyed_mutexes_size * 2, msync->shm_idx + 1024 );
++        struct msync **ptr = realloc( destroyed_mutexes, size * sizeof(*ptr) );
++        if (!ptr)  /* can't track it: give it up now, it just won't be abandoned */
++        {
++            list_remove( &msync->mutex_entry );
++            stat_mutex_entries--;
++            free( msync );
++            return;
++        }
++        memset( ptr + destroyed_mutexes_size, 0, (size - destroyed_mutexes_size) * sizeof(*ptr) );
++        destroyed_mutexes = ptr;
++        destroyed_mutexes_size = size;
++    }
++    msync->destroyed = 1;
++    destroyed_mutexes[msync->shm_idx] = msync;
 +}
 +
 +static void *get_shm( unsigned int idx )
@@ -2409,7 +2459,8 @@ index 0000000..eecf641
 +    unsigned int shm_idx;
 +    struct msync_shm *shm;
 +
-+    shm_idx = min( last_destroyed_idx, last_allocated_idx + 1 );
++    shm_idx = __atomic_exchange_n( &last_destroyed_idx, UINT32_MAX, __ATOMIC_SEQ_CST );
++    if (shm_idx > last_allocated_idx + 1) shm_idx = last_allocated_idx + 1;
 +
 +    for(;;)
 +    {
@@ -2422,6 +2473,9 @@ index 0000000..eecf641
 +    }
 +
 +    last_allocated_idx = shm_idx;
++    free_destroyed_mutex( shm_idx );
++    if (__atomic_add_fetch( &stat_in_use, 1, __ATOMIC_SEQ_CST ) > stat_peak) stat_peak = stat_in_use;
++    if (shm_idx > stat_highest) stat_highest = shm_idx;
 +
 +    assert(shm);
 +    shm->low = low;
@@ -2447,7 +2501,10 @@ index 0000000..eecf641
 +            return NULL;
 +        }
 +        if (type == MSYNC_MUTEX)
++        {
 +            list_add_tail( &mutex_list, &msync->mutex_entry );
++            stat_mutex_entries++;
++        }
 +    }
 +
 +    return msync;
@@ -2497,8 +2554,7 @@ index 0000000..eecf641
 +
 +        if (msync->destroyed && !__atomic_load_n( &mutex->refcount, __ATOMIC_SEQ_CST ))
 +        {
-+            list_remove( &msync->mutex_entry );
-+            free( msync );
++            free_destroyed_mutex( msync->shm_idx );
 +            continue;
 +        }
 +
@@ -2514,18 +2570,113 @@ index 0000000..eecf641
 +    }
 +}
 +
-+void msync_grab_object( struct msync *msync )
++/* The references each process holds (one per get_inproc_sync_fd reply it hasn't released), so
++ * that a process that exits without releasing them, as most do, doesn't keep objects' shared
++ * memory forever: an open-addressing table of index -> count. */
++struct msync_refs
++{
++    unsigned int size;  /* power of two */
++    unsigned int used;  /* entries with an index, count 0 included */
++    struct msync_ref { unsigned int idx, count; } *entries;
++};
++
++static struct msync_ref *find_ref( struct msync_refs *refs, unsigned int idx, int add )
++{
++    unsigned int i, live;
++
++    if (add && (refs->used + 1) * 2 > refs->size)  /* rebuild without the released entries */
++    {
++        struct msync_ref *old = refs->entries;
++        unsigned int old_size = refs->size, size = 16;
++
++        for (i = live = 0; i < old_size; i++) if (old[i].count) live++;
++        while (size < (live + 1) * 4) size *= 2;
++        if (!(refs->entries = calloc( size, sizeof(*refs->entries) )))
++        {
++            refs->entries = old;
++            return NULL;
++        }
++        refs->size = size;
++        refs->used = 0;
++        for (i = 0; i < old_size; i++)
++            if (old[i].count) *find_ref( refs, old[i].idx, 1 ) = old[i];
++        free( old );
++    }
++
++    for (i = (idx * 2654435761u) & (refs->size - 1);; i = (i + 1) & (refs->size - 1))
++    {
++        if (refs->entries[i].idx == idx) return &refs->entries[i];
++        if (!refs->entries[i].idx) break;
++    }
++    if (!add) return NULL;
++    refs->entries[i].idx = idx;
++    refs->entries[i].count = 0;
++    refs->used++;
++    return &refs->entries[i];
++}
++
++void msync_grab_object( struct msync *msync, struct process *process )
 +{
 +    struct msync_shm *obj = get_shm( msync->shm_idx );
++    struct msync_ref *ref;
 +
 +    __atomic_fetch_add( &obj->refcount, 1, __ATOMIC_SEQ_CST );
++
++    if (!process->msync_refs) process->msync_refs = calloc( 1, sizeof(*process->msync_refs) );
++    if (process->msync_refs && (ref = find_ref( process->msync_refs, msync->shm_idx, 1 ))) ref->count++;
++}
++
++/* drops every reference a process still holds; called when it has ended */
++void msync_release_process( struct process *process )
++{
++    struct msync_refs *refs = process->msync_refs;
++    unsigned int i;
++
++    if (!refs) return;
++    process->msync_refs = NULL;
++    for (i = 0; i < refs->size; i++)
++        for (; refs->entries[i].count; refs->entries[i].count--) destroy_all( refs->entries[i].idx );
++    free( refs->entries );
++    free( refs );
++}
++
++DECL_HANDLER(msync_release)
++{
++    struct msync_ref *ref;
++
++    if (!do_msync() || !current->process->msync_refs) return;
++    /* only a reference this process holds: a wrong index must not free someone else's object */
++    if (!(ref = find_ref( current->process->msync_refs, req->shm_idx, 0 )) || !ref->count) return;
++    ref->count--;
++    destroy_all( req->shm_idx );
 +}
 +
 +#else /* __APPLE__ */
 +
++#include "config.h"
++
++#include <stdarg.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winternl.h"
++
++#include "handle.h"
++#include "request.h"
++#include "msync.h"
++
 +int do_msync(void)
 +{
 +    return 0;
++}
++
++void msync_release_process( struct process *process )
++{
++}
++
++DECL_HANDLER(msync_release)
++{
 +}
 +
 +void msync_init_shm(void)
@@ -2539,10 +2690,10 @@ index 0000000..eecf641
 +#endif /* __APPLE__ */
 diff --git a/server/msync.h b/server/msync.h
 new file mode 100644
-index 0000000..335f81b
+index 0000000..92b5ba1
 --- /dev/null
 +++ b/server/msync.h
-@@ -0,0 +1,52 @@
+@@ -0,0 +1,55 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -2564,9 +2715,12 @@ index 0000000..335f81b
 + * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
 + */
 +
++struct process;
++
 +extern int do_msync(void);
 +extern void msync_init_shm(void);
 +extern void msync_init(void);
++extern void msync_release_process( struct process *process );
 +
 +#ifdef __APPLE__
 +
@@ -2588,22 +2742,81 @@ index 0000000..335f81b
 +};
 +
 +extern struct msync *create_msync( int low, int high, enum msync_type type );
-+extern void msync_grab_object( struct msync *msync );
++extern void msync_grab_object( struct msync *msync, struct process *process );
 +extern void msync_destroy( struct msync *msync );
 +extern void msync_set_event( struct msync *msync );
 +extern void msync_reset_event( struct msync *msync );
 +extern void msync_abandon_mutexes( thread_id_t tid );
 +
 +#endif /* __APPLE__ */
+diff --git a/server/process.c b/server/process.c
+index ee11f89..f6fea85 100644
+--- a/server/process.c
++++ b/server/process.c
+@@ -63,6 +63,7 @@
+ #include "request.h"
+ #include "user.h"
+ #include "security.h"
++#include "msync.h"
+ 
+ /* process object */
+ 
+@@ -637,6 +638,7 @@ struct process *create_process( int fd, struct process *parent, unsigned int fla
+     process->token           = NULL;
+     process->trace_data      = 0;
+     process->rawinput_devices = NULL;
++    process->msync_refs      = NULL;
+     process->rawinput_device_count = 0;
+     process->rawinput_mouse  = NULL;
+     process->rawinput_kbd    = NULL;
+@@ -726,6 +728,7 @@ static void process_destroy( struct object *obj )
+     assert( !process->sigkill_timeout );  /* timeout should hold a reference to the process */
+ 
+     close_process_handles( process );
++    msync_release_process( process );
+     set_process_startup_state( process, STARTUP_ABORTED );
+ 
+     if (process->job)
+@@ -930,6 +933,7 @@ static void process_killed( struct process *process )
+     process->desktop = 0;
+     cancel_terminating_process_asyncs( process );
+     close_process_handles( process );
++    msync_release_process( process );  /* its threads are gone: drop what they still referenced */
+     if (process->idle_event) release_object( process->idle_event );
+     process->idle_event = NULL;
+     assert( !process->console );
+diff --git a/server/process.h b/server/process.h
+index b6c93c5..df21030 100644
+--- a/server/process.h
++++ b/server/process.h
+@@ -34,9 +34,12 @@ enum startup_state { STARTUP_IN_PROGRESS, STARTUP_DONE, STARTUP_ABORTED };
+ 
+ /* process structures */
+ 
++struct msync_refs;
++
+ struct process
+ {
+     struct object        obj;             /* object header */
++    struct msync_refs   *msync_refs;      /* msync objects this process holds references to */
+     struct object       *sync;            /* sync object for wait/signal */
+     struct list          entry;           /* entry in system-wide process list */
+     process_id_t         parent_id;       /* parent process id (at the time of creation) */
 diff --git a/server/protocol.def b/server/protocol.def
-index aecd793..ca84fb6 100644
+index aecd793..715325b 100644
 --- a/server/protocol.def
 +++ b/server/protocol.def
-@@ -4234,6 +4234,7 @@ enum inproc_sync_type
+@@ -4234,6 +4234,13 @@ enum inproc_sync_type
  @REPLY
      int           type;         /* inproc sync type */
      unsigned int access;        /* handle access rights */
 +    unsigned int shm_idx;       /* msync: index of the object in shared memory, sent instead of an fd */
++@END
++
++
++/* msync: the process no longer uses this object (drops the reference get_inproc_sync_fd gave it) */
++@REQ(msync_release)
++    unsigned int  shm_idx;      /* index of the object in msync's shared memory */
  @END
  
  

@@ -5,14 +5,13 @@
 # prints no summary (it crashed), or times out. Failures both ways are Wine's own (known on macOS)
 # and are listed.
 # A few checks time things with Sleep() and fail now and then whichever way Wine runs (seen in
-# repeated runs without MSync): they match FLAKY below and aren't counted, only listed. If the
-# counts still differ, that test runs again both ways, up to RETRIES more times, and passes if
-# they match in one of those rounds; an MSync bug that changes results shows every time.
+# repeated runs without MSync): they match FLAKY below and aren't counted, only listed. Any other
+# difference fails: an MSync race that goes wrong only some of the time must not pass on a rerun.
 # Usage: tests/conformance.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <tests folder>
 # <tests folder> holds {x86_64,i386}/{ntdll,kernel32,user32}_test.exe, built from the same Wine
 # tree by build/conformance-tests.sh (CI) or `build/local.sh conformance`.
 # user32's message test opens windows, so it needs a logged-in Mac (CI's runners have one).
-# Env: CONFORMANCE_TIMEOUT seconds per test run (default 600), RETRIES (default 2).
+# Env: CONFORMANCE_TIMEOUT seconds per test run (default 600).
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -51,30 +50,15 @@ make_prefix() {
     printf -v "PREFIX_$mode" '%s' "$prefix"
 }
 
-# run_test <mode> <arch> <exe> <test>: runs it, sets RESULT (failure count, "crash" or "timeout")
-# and LOG. On a timeout, where every thread of the prefix's processes is stuck goes into the log
-# (macOS `sample`) and is printed, before they are stopped.
+# run_test <mode> <arch> <exe> <test>: runs it, sets RESULT (failure count without FLAKY checks,
+# "crash" or "timeout") and LOG. A hung run's threads are sampled into the log (run_wine_watched).
 run_test() {
-    local mode=$1 arch=$2 exe=$3 test=$4 prefix code=0 pid waited=0 timeout=${CONFORMANCE_TIMEOUT:-600}
+    local mode=$1 arch=$2 exe=$3 test=$4 prefix code=0
     prefix=PREFIX_$mode; prefix=${!prefix}
     set_mode "$mode"
     LOG="$OUT/$mode-$arch-${exe%_test.exe}-$test.log"
     (cd "$prefix/drive_c/tests/$arch" &&
-        WINE_TIMEOUT=$((timeout + 120)) run_wine "$prefix" "C:\\tests\\$arch\\$exe" "$test") >"$LOG" 2>&1 &
-    pid=$!
-    while kill -0 "$pid" 2>/dev/null && (( waited < timeout )); do sleep 2; waited=$((waited + 2)); done
-    if kill -0 "$pid" 2>/dev/null; then
-        echo "  $mode $arch $exe $test: no end after $timeout s; where its threads are:"
-        for p in $(pids_of_prefix "$prefix"); do
-            echo "  == $p $(ps -o command= -p "$p" | cut -c1-100)"
-            sample "$p" 1 -mayDie 2>/dev/null | grep -E '^ +[0-9]+ ' | grep -vE ' \?\?\? |libsystem_|libdyld' | sed 's/  */ /g' | head -n 80
-        done | tee -a "$LOG"
-        stop_prefix_processes "$prefix"
-        wait "$pid" 2>/dev/null || true
-        code=124
-    else
-        wait "$pid" || code=$?
-    fi
+        run_wine_watched "${CONFORMANCE_TIMEOUT:-600}" "$LOG" "$prefix" "C:\\tests\\$arch\\$exe" "$test") || code=$?
     wait_wineserver "$prefix" || stop_prefix_processes "$prefix"
     RESULT=$(tr -d '\r' <"$LOG" | sed -n 's/.* tests executed (.* \([0-9][0-9]*\) failures\{0,1\}), .*/\1/p' | tail -n 1)
     if [[ $code -eq 124 || $code -eq 142 ]]; then RESULT=timeout
@@ -84,9 +68,10 @@ run_test() {
 
 # user32 msg test_timers_no_wnd (Sleep(150) around 100/200 ms timers) and test_ShowWindow's message
 # orders, which depend on when Cocoa reports the window's new frame (WM_WINDOWPOSCHANGED before or
-# after activation); kernel32 sync test_timer_queue's todo; ntdll sync
-# test_completion_port_scheduling (wake order after Sleep(40)).
-FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|[0-9]+: ShowWindow\(SW_[A-Z]+\): [0-9]+: |ShowWindow\(SW_RESTORE\):overlapped: 54:|Timer callback 0 expected 1 got 1|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
+# after activation); kernel32 sync test_timer_queue's todo and test_condvars_base's SRW wake
+# (failed without MSync on CI, run 47635148182); ntdll sync test_completion_port_scheduling (wake
+# order after Sleep(40)).
+FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|[0-9]+: ShowWindow\(SW_[A-Z]+\): [0-9]+: |ShowWindow\(SW_RESTORE\):overlapped: 54:|Timer callback 0 expected 1 got 1|pSleepConditionVariableSRW should return TRUE on good wake|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
 
 failure_lines() {
     tr -d '\r' <"$1" | grep -E 'Test failed|Test succeeded inside todo|unhandled exception' |
@@ -106,23 +91,14 @@ failed=0
 for arch in x86_64 i386; do
     for run in "${RUNS[@]}"; do
         exe=${run%% *} test=${run#* }
-        round=0
-        while :; do
-            run_test server "$arch" "$exe" "$test"; a=$RESULT a_log=$LOG
-            run_test msync "$arch" "$exe" "$test"; b=$RESULT b_log=$LOG
-            [[ $a =~ ^[0-9]+$ && $b =~ ^[0-9]+$ ]] || break   # a crash or timeout isn't retried
-            [[ $a -ne $b && $round -lt ${RETRIES:-2} ]] || break
-            round=$((round + 1))
-            echo "  $arch $run: $a failures without MSync, $b with it; again (retry $round)"
-            failure_lines "$a_log" unset; failure_lines "$b_log" msync
-        done
-        again=; [[ $round -eq 0 ]] || again=" (retry $round)"
+        run_test server "$arch" "$exe" "$test"; a=$RESULT a_log=$LOG
+        run_test msync "$arch" "$exe" "$test"; b=$RESULT b_log=$LOG
         if [[ ! $a =~ ^[0-9]+$ || ! $b =~ ^[0-9]+$ ]]; then
             echo "FAIL: $arch $run: WINEMSYNC unset: $a, WINEMSYNC=1: $b"; failed=1
         elif [[ $a -ne $b ]]; then
-            echo "FAIL: $arch $run: $a failures without MSync, $b with it$again"; failed=1
+            echo "FAIL: $arch $run: $a failures without MSync, $b with it"; failed=1
         else
-            echo "PASS: $arch $run: $a failures both ways$again"
+            echo "PASS: $arch $run: $a failures both ways"
         fi
         if [[ "$a $b" != "0 0" ]]; then failure_lines "$a_log" unset; failure_lines "$b_log" msync; fi
         for r in "$a:$a_log" "$b:$b_log"; do   # a crash: the end of its output

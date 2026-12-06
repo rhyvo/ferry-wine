@@ -4,6 +4,11 @@ on:
   push:
     tags: ['*-ferry*']
   workflow_dispatch:
+    inputs:
+      soak:
+        description: 'Also run tests/msync-soak.sh (kernel32 sync 25x per arch with MSync, then a 30-minute 16x8 stress run)'
+        type: boolean
+        default: false
 
 # The build job runs a lot of downloaded code (MacPorts' source builds, Wine's build, Wine Gecko
 # and Mono, Windows programs under Wine), so its token can only read. Publishing is a job of its
@@ -153,6 +158,7 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress32.exe" tests/programs/syncstress.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/leakcheck.exe" tests/programs/leakcheck.c
 
       # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
       - name: Smoke test (without MacPorts on the machine)
@@ -169,6 +175,14 @@ jobs:
 
       - name: MSync stress test (WINEMSYNC=1)
         run: tests/msync.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
+
+      - name: MSync leak test (WINEMSYNC=1)
+        run: tests/msync-leak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/leakcheck.exe"
+
+      # Manual runs only (workflow_dispatch with soak): about 80 minutes.
+      - name: MSync soak (kernel32 sync 25x per arch, 30-minute stress)
+        if: inputs.soak
+        run: tests/msync-soak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
 
   # Only after the build and its tests pass, and only for a tag.
   publish:

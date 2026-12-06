@@ -89,7 +89,8 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
   returned the recursion count); `NtReleaseSemaphore`'s limit check can't overflow.
 - **Signals:** the Mach message buffers and the object address list of a wait were per-thread
   statics, which a signal handler running MSync code on the same thread (suspension, system APCs)
-  could overwrite mid-use; they are on the stack now. The page table lock is taken with signals
+  could overwrite mid-use; they are on the stack now (the shared memory request keeps per-thread
+  buffers: it only runs with signals blocked or at start-up). The page table lock is taken with signals
   blocked, like Wine's `fd_cache_mutex`, so a thread suspended or killed while holding it can't
   block the rest of the process.
 - A thread waiting for wineserver to take its registration spins, and now yields the CPU after a
@@ -102,7 +103,17 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
 - **Abandoned mutexes after their last handle is closed:** a thread can still be waiting on a mutex
   whose handles are all closed. wineserver now keeps such a mutex on its list until the programs
   have released it, so when the owner dies the waiter still gets it, abandoned (kernel32's sync
-  test `test_mutex` caught this: the waiter hung).
+  test `test_mutex` caught this: the waiter hung). The entry is freed at the latest when its
+  shared memory slot is used again, so the list doesn't grow with the session.
+- **References of exited programs:** each program holds a reference on every object it has used
+  (so its slot isn't reused under it). The source counted them only in shared memory, and programs
+  that exit without closing their handles, as most do, kept those slots forever. wineserver now
+  counts each process's references (programs release them with an `msync_release` request) and
+  drops what a process still holds when it ends. `tests/msync-leak.sh` checks that objects in use,
+  their peak, the highest index, the mutex list and wineserver's memory don't grow with the number
+  of programs started; `WINEMSYNC_STATS=1` makes wineserver print those numbers when it exits.
+- New objects take the lowest slot freed since the last allocation (the source remembered only the
+  most recently freed one, so the highest index crept up as the session went on).
 - wineserver's message thread unregisters a thread from every object before the signaled one
   (it skipped the first when the second object was the signaled one).
 
@@ -110,9 +121,8 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
 
 - `PulseEvent` sets and resets the event with a yield in between, so a waiter can miss it, as in
   esync. It is rarely used (Microsoft calls it unreliable).
-- A program that exits without closing a handle it waited on keeps that object's 16 bytes of shared
-  memory in use until wineserver exits (programs, not wineserver, count their references). Normal
-  sessions don't notice; the memory comes back when the prefix's last program exits.
+- The reference count in shared memory is 16 bits: one object referenced by more than 65,535
+  running programs at once would overflow (references of exited programs are dropped).
 - Relative timeouts are measured on the system clock, not a monotonic one.
 - `GetTickCount` comes from wineserver, which updates it whenever it wakes, at least every 16 ms.
   With MSync it wakes far less often, so the tick count moves in ~16 ms steps, as on Windows, and
@@ -123,5 +133,10 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
 - `tests/msync.sh`: `tests/programs/syncstress.c` for 120 s, 8 threads in each of 4 processes (32-
   and 64-bit), every result checked; also that MSync was on, logged no errors, and that nothing of
   the prefix is left running.
+- `tests/msync-leak.sh`: a launcher-like process stays up while 50, then 250, helper processes
+  start, use shared and private objects and exit (half without closing anything); usage must not
+  grow with the count.
+- `tests/msync-soak.sh` (CI's build workflow run by hand with "soak"): kernel32's sync test 25 times
+  per arch with MSync, then a 30-minute run of `tests/msync.sh` at 16 threads x 8 processes.
 - `tests/conformance.sh`: Wine's `ntdll` and `kernel32` sync tests and `user32`'s message test, 64-
   and 32-bit, with `WINEMSYNC` unset and set: the failure counts must match.

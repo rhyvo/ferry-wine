@@ -139,3 +139,25 @@ run_wine() {
 wait_wineserver() {
     WINEPREFIX="$1" with_timeout "${WINE_TIMEOUT:-300}" "$WINESERVER" -w
 }
+
+# run_wine_watched <seconds> <log> <prefix> <args…>: run_wine with its output in <log>. If it hasn't
+# ended after <seconds>, every thread of the prefix's processes is sampled (macOS `sample`) into the
+# log and printed, the prefix's processes are stopped, and it returns 124.
+run_wine_watched() {
+    local secs=$1 log=$2 prefix=$3 pid waited=0 code=0 p; shift 3
+    WINE_TIMEOUT=$((secs + 120)) run_wine "$prefix" "$@" >"$log" 2>&1 &
+    pid=$!
+    while kill -0 "$pid" 2>/dev/null && (( waited < secs )); do sleep 2; waited=$((waited + 2)); done
+    if kill -0 "$pid" 2>/dev/null; then
+        echo "  $*: no end after $secs s; where the prefix's threads are:"
+        for p in $(pids_of_prefix "$prefix"); do
+            echo "  == $p $(ps -o command= -p "$p" | cut -c1-100)"
+            sample "$p" 1 -mayDie 2>/dev/null | grep -E '^ +[0-9]+ ' | grep -vE ' \?\?\? |libsystem_|libdyld' | sed 's/  */ /g' | head -n 80
+        done | tee -a "$log"
+        stop_prefix_processes "$prefix"
+        wait "$pid" 2>/dev/null || true
+        return 124
+    fi
+    wait "$pid" || code=$?
+    return "$code"
+}
