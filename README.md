@@ -18,6 +18,8 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `tests/smoke.sh` | Smoke test for a built archive, including that Vulkan finds a device through the engine's own MoltenVK (`tests/programs/vkcheck.c`). `tests/lib.sh` holds the helpers every engine test uses. |
 | `tests/laa.sh` | Tests `WINE_LARGE_ADDRESS_AWARE=1` (patch 0001), which lets a 32-bit program use up to 4 GB, with `tests/programs/laa.c`. |
 | `tests/steam-window.sh` | Manual test, needs a display: installs Steam in a throwaway prefix, starts it with Ferry's arguments and checks that the "Sign in to Steam" window shows content (patch 0002), measured by `tests/wincheck.swift`. `tests/programs/proclist.c` and `winlist.c` can record every process's full command line and the window list while it runs. |
+| `tests/msync.sh` | Stress test of MSync (patch 0005): `tests/programs/syncstress.c` for 120 s in 32- and 64-bit processes with `WINEMSYNC=1`, every result checked against Windows' rules. |
+| `tests/conformance.sh` | Wine's own sync and message-wait conformance tests, 64- and 32-bit, with `WINEMSYNC` unset and set: the results must match. `build/conformance-tests.sh` builds them from the same Wine tree. |
 | `tests/menubar.sh` | Manual test, needs a display and Accessibility permission for the shell: runs `tests/programs/menutest.c` (32-bit) in a throwaway prefix and checks its menus in the Mac menu bar (patch 0004) through `tests/menubar.swift`. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
 | `.github/workflows/follow-staging.yml` | Daily check for a new Wine Staging in Gcenx's recipe: bumps `VERSION` and the pin, checks the patches still apply and tags the new release (see "Releases"). |
@@ -31,10 +33,11 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0002-kernelbase-steamwebhelper-cef-args.patch` | Steam's windows draw instead of staying black: Steam's CEF browser process (`steamwebhelper.exe` without `--type=`) gets `--disable-gpu --disable-gpu-compositing --single-process --no-sandbox`, so the drawing onto its windows happens in its own process. `FERRY_STEAM_CEF=inprocess` uses `--in-process-gpu` instead of `--single-process`; `FERRY_STEAM_CEF=off` turns it off. Each time it applies, it logs one WARN line (channel `process`). Wine logs only errors and fixmes by default, so the line shows only with `WINEDEBUG=warn+process` (not in Ferry's usual logs); `WINEDEBUG=trace+process` adds the full command line. Why: `docs/steam-window-findings.md`. |
 | `0003-ntdll-vulkan-driver-files.patch` | Vulkan (MoltenVK) works from the archive on any Mac: unless `VK_DRIVER_FILES` or `VK_ICD_FILENAMES` is set, Wine points the Vulkan loader at the engine's own `share/vulkan/icd.d/MoltenVK_icd.json`, found from where Wine is installed. Without it the bundled loader only searched its build machine's MacPorts folders. |
 | `0004-winemac-menu-bar.patch` | A Windows program's menus show in the Mac menu bar, after the application menu, while its window is key. Opening one sends `WM_INITMENUPOPUP` first, so checks and greyed items are current; choosing an item sends `WM_COMMAND`. `Ctrl+X` shortcuts show the Mac keys that give them in Wine: `⌃X` by default, `⌘X` with `LeftCommandIsCtrl`/`RightCommandIsCtrl` (display only). `HKCU\Software\Wine\Mac Driver\WindowsMenusInMenuBar` = `n` turns it off (default `y`). |
+| `0005-msync.patch` | MSync: with `WINEMSYNC=1`, events, mutexes, semaphores and wineserver's internal objects live in shared memory, and programs wait on them and signal them without a round trip to wineserver (Mach messages and `__ulock_wait`), a second backend of Wine 11's in-process sync layer beside Linux's ntsync. wineserver decides: it logs `msync: up and running.`, or one line saying why it can't and uses the server path; unset, nothing changes. Ported from CodeWeavers' open-source Wine, with Ferry's fixes; source, licence and the changes: `docs/msync.md`. |
 
 ## Releases
 
-Each release is named for its Wine Staging base plus a Ferry revision, e.g. `11.23-ferry1`. Pushing a tag like that builds the engine, runs `tests/smoke.sh`, and publishes `ferry-wine-<tag>-macos-x64.tar.xz` as a **pre-release**. Ferry ignores pre-releases; a build becomes a normal release only after it passes the engine checklist on a Mac.
+Each release is named for its Wine Staging base plus a Ferry revision, e.g. `11.23-ferry1`. Pushing a tag like that builds the engine, runs `tests/smoke.sh`, `tests/laa.sh`, `tests/conformance.sh` and `tests/msync.sh`, and publishes `ferry-wine-<tag>-macos-x64.tar.xz` as a **pre-release**. Ferry ignores pre-releases; a build becomes a normal release only after it passes the engine checklist on a Mac.
 
 New Wine Staging releases are picked up automatically. Once a day `follow-staging.yml` looks at Gcenx's macports-wine; when its `wine-staging` is newer than `VERSION` (release candidates are skipped), it bumps `VERSION` and `MACPORTS_WINE_COMMIT`, checks that Wine Staging, `build/upstream-patches/` and `patches/series` still apply, and pushes the tag `<version>-ferry1`, which builds a pre-release like any other. If a patch no longer applies, or Gcenx's recipe changed its configure options or patch files (which `build/common.sh` and `build/upstream-patches/` copy by hand), it opens an issue instead and nothing is tagged.
 
@@ -76,6 +79,7 @@ MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`
 - [Wine](https://www.winehq.org), the Windows compatibility layer this is built on.
 - [Wine Staging](https://gitlab.winehq.org/wine/wine-staging), the patch set on top of Wine.
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
+- [marzent's wine-msync](https://github.com/marzent/wine-msync), the MSync design behind patch 0005, and CodeWeavers' open-source Wine, whose port of it to Wine 11 patch 0005 is taken from (LGPL-2.1-or-later; see `docs/msync.md`).
 - [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), whose Steam launcher rule (`dlls/kernelbase/launchers.c`, LGPL-2.1-or-later) is the approach behind patch 0002: Steam's browser process gets switches that keep CEF's drawing in one process. Patch 0002 is Ferry's own implementation of it.
 
 ## Building on a Mac
@@ -93,9 +97,14 @@ tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/vkc
 tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/menutest.exe tests/programs/menutest.c
 tests/menubar.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/menutest.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/syncstress.exe tests/programs/syncstress.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/syncstress32.exe tests/programs/syncstress.c
+tests/msync.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/syncstress.exe /tmp/syncstress32.exe
+build/local.sh conformance     # Wine's ntdll, kernel32 and user32 tests into ~/ferry-wine-build/out/conformance (about a minute)
+tests/conformance.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz ~/ferry-wine-build/out/conformance
 ```
 
-Wine's source folder is a git repository whose tag `base` is Wine + Wine Staging + Gcenx's patches. `rebuild` builds base + `patches/series` in a scratch index and checks it out, so only files whose contents change are rewritten. If a patch touches `configure.ac` or `server/protocol.def`, it reruns autoreconf/configure or `tools/make_requests`, as Wine Staging does. Nothing from the local build is published.
+Wine's source folder is a git repository whose tag `base` is Wine + Wine Staging + Gcenx's patches. `rebuild` builds base + `patches/series` in a scratch index and checks it out, so only files whose contents change are rewritten. If a patch touches `configure.ac` or `server/protocol.def`, it reruns autoreconf/configure or `tools/make_requests`, as Wine Staging does (CI's `build/build.sh` always runs `tools/make_requests`, as patches carry only `protocol.def`). Nothing from the local build is published.
 
 On Apple silicon, MacPorts itself is built universal and run through Rosetta with `build_arch x86_64` (Gcenx's setup, and the mode MacPorts supports for x86_64 builds there). So every dependency is built as on an Intel Mac: configure scripts that pick assembly by CPU, such as nettle's and GMP's, would otherwise choose arm64 code. Wine is built natively with `clang -arch x86_64 … --build=x86_64-apple-darwin`, which is what MacPorts does for this port there. Two local-only adjustments, both in `build/local.sh`:
 

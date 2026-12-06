@@ -93,14 +93,16 @@ jobs:
           echo "hash=$(shasum -a 256 "$RUNNER_TEMP/ports.txt" | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       # Wine's build output, keyed on everything that goes into it (including the installed
-      # MacPorts versions), so a rerun only repackages.
+      # MacPorts versions), so a rerun only repackages. It includes Wine's conformance tests for
+      # tests/conformance.sh, built from the same tree by build/build.sh.
       - name: Restore Wine build
         id: cache
         uses: actions/cache/restore@v4
         with:
-          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh', 'build/common.sh') }}
+          key: wine-${{ steps.deps.outputs.hash }}-${{ hashFiles('VERSION', 'patches/**', 'build/upstream-patches/**', 'build/build.sh', 'build/common.sh', 'build/conformance-tests.sh') }}
           path: |
             ${{ runner.temp }}/ferry-wine-work/install
+            ${{ runner.temp }}/ferry-wine-work/conformance
             ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
             ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
             ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
@@ -119,6 +121,7 @@ jobs:
           key: ${{ steps.cache.outputs.cache-primary-key }}
           path: |
             ${{ runner.temp }}/ferry-wine-work/install
+            ${{ runner.temp }}/ferry-wine-work/conformance
             ${{ runner.temp }}/ferry-wine-work/wine/include/config.h
             ${{ runner.temp }}/ferry-wine-work/wine/dlls/appwiz.cpl/addons.c
             ${{ runner.temp }}/ferry-wine-work/wine/COPYING.LIB
@@ -148,6 +151,8 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/vkcheck.exe" tests/programs/vkcheck.c
           # tests/menubar.sh is manual (it needs a display and Accessibility); this only checks menutest.c builds.
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress.exe" tests/programs/syncstress.c
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress32.exe" tests/programs/syncstress.c
 
       # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
       - name: Smoke test (without MacPorts on the machine)
@@ -157,6 +162,13 @@ jobs:
 
       - name: 4 GB switch test (WINE_LARGE_ADDRESS_AWARE)
         run: tests/laa.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/laa.exe"
+
+      # Wine's own sync and message-wait tests give the same results with MSync as without it.
+      - name: Conformance tests with and without MSync
+        run: tests/conformance.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance"
+
+      - name: MSync stress test (WINEMSYNC=1)
+        run: tests/msync.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
 
   # Only after the build and its tests pass, and only for a tag.
   publish:

@@ -8,6 +8,8 @@
 # Needs MacPorts at $MACPORTS_PREFIX with the ports installed by build/macports.sh. The shared
 # steps live in build/common.sh (also used by build/local.sh).
 #
+# Also builds the Wine conformance tests tests/conformance.sh runs, into $WORK/conformance.
+#
 # Usage: build/build.sh            (then build/package.sh <tag>)
 # Env:   WORK (default $RUNNER_TEMP/ferry-wine-work), MACPORTS_PREFIX (default /opt/local), JOBS
 set -euo pipefail
@@ -35,6 +37,8 @@ while IFS= read -r patch; do
 done < <(series_patches)
 
 cd "$SRC"
+# Patches change server/protocol.def, not the files generated from it (as Wine Staging's do).
+./tools/make_requests
 wine_configure "$MP" "$SRC" "$INSTALL"
 
 echo "==> Building with $JOBS jobs"
@@ -42,4 +46,5 @@ make -j"$JOBS"
 
 echo "==> Installing into $INSTALL"
 make install-lib
+JOBS=$JOBS "$FERRY_ROOT/build/conformance-tests.sh" "$SRC" "$WORK/conformance"
 echo "==> Done: $INSTALL"
