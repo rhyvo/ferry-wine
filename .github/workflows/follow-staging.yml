@@ -3,7 +3,10 @@ name: Follow Wine Staging
 # Daily: when Gcenx's macports-wine carries a newer wine-staging than VERSION, bump VERSION and the
 # macports-wine pin together, check that patches/series still applies on the new source and, if it
 # does, push the tag <new>-ferry1 (which builds and publishes a pre-release). If a patch no longer
-# applies, open an issue that names it.
+# applies, open an issue that names it. A fetch failure is a red run (retried the next day).
+#
+# It also heals itself: if VERSION is already at the newest version but its <v>-ferry1 tag was
+# never pushed, or the tag has no release and no Build running, it pushes the tag / starts Build.
 #
 # dry_run: does everything on the branch it runs on (bump, patch check, commit and push to that
 # branch) but only prints the tag it would push or the issue it would open.
@@ -33,6 +36,7 @@ jobs:
     timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v5
@@ -40,6 +44,8 @@ jobs:
       # The version of subport wine-staging in Gcenx/macports-wine's Portfile at its default branch's
       # newest commit (Wine Staging has the same version as Wine). The recipe and the version travel
       # together, so that commit is what MACPORTS_WINE_COMMIT is bumped to.
+      # action: bump (newer found), tag (VERSION is current but never tagged), dispatch (tagged, but
+      # no release and no Build running) or none.
       - name: Find the newest wine-staging
         id: find
         run: |
@@ -49,28 +55,52 @@ jobs:
           newest=$(awk '$1 == "github.setup" { print $4; exit }' <<<"$portfile")
           [[ "$newest" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "::error::Can't read a version from the Portfile at $commit (got '$newest')"; exit 1; }
           echo "VERSION is $current; macports-wine $commit has wine-staging $newest"
+          action=none
+          tag=$current-ferry1
           if [[ "$newest" != "$current" && "$(printf '%s\n%s\n' "$current" "$newest" | sort -V | tail -1)" == "$newest" ]]; then
-            echo "newer=true" >> "$GITHUB_OUTPUT"
+            action=bump
+            tag=$newest-ferry1
+          elif ! git ls-remote --tags origin "refs/tags/$current-ferry*" | grep -q .; then
+            echo "VERSION $current has no tag yet (an earlier run was cut short): tagging it."
+            action=tag
+          elif git ls-remote --tags origin "refs/tags/$tag" | grep -q .; then
+            active=$(gh run list --workflow build.yml --branch "$tag" --json status --jq '[.[] | select(.status != "completed")] | length')
+            if gh release view "$tag" >/dev/null 2>&1; then
+              echo "$tag is released: nothing to do."
+            elif [[ "$active" != 0 ]]; then
+              echo "$tag has no release yet, but Build is running or queued on it: nothing to do."
+            else
+              echo "$tag has no release and no Build running: starting Build on it again."
+              action=dispatch
+            fi
           else
             echo "No newer version: nothing to do."
-            echo "newer=false" >> "$GITHUB_OUTPUT"
           fi
-          echo "current=$current" >> "$GITHUB_OUTPUT"
-          echo "newest=$newest" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
+          {
+            echo "action=$action"
+            echo "tag=$tag"
+            echo "current=$current"
+            echo "newest=$newest"
+            echo "commit=$commit"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Bump VERSION and the macports-wine pin
-        if: steps.find.outputs.newer == 'true'
+        if: steps.find.outputs.action == 'bump'
+        env:
+          NEWEST: ${{ steps.find.outputs.newest }}
+          COMMIT: ${{ steps.find.outputs.commit }}
         run: |
-          echo "${{ steps.find.outputs.newest }}" > VERSION
-          sed -i "s/^MACPORTS_WINE_COMMIT=.*/MACPORTS_WINE_COMMIT=${{ steps.find.outputs.commit }}/" build/pins.env
+          echo "$NEWEST" > VERSION
+          sed -i "s/^MACPORTS_WINE_COMMIT=.*/MACPORTS_WINE_COMMIT=$COMMIT/" build/pins.env
           git diff --stat
 
       # Fetches and patches the source the way build/build.sh does (build/common.sh), without
       # compiling: Wine Staging, build/upstream-patches, then patches/series one patch at a time.
+      # Only a patch that doesn't apply is a result "failed" (an issue); a fetch that fails is a red
+      # run, which the next day's run retries.
       - name: Check that the patches apply
         id: check
-        if: steps.find.outputs.newer == 'true'
+        if: steps.find.outputs.action == 'bump'
         run: |
           set -uo pipefail
           . build/common.sh
@@ -86,7 +116,9 @@ jobs:
             exit 0
           }
           if ! wine_fetch "$work/wine" "$work/staging" > "$work/fetch.log" 2>&1; then
-            fail "fetching Wine and Wine Staging $FERRY_VERSION (are the tags published?)" "$work/fetch.log"
+            cat "$work/fetch.log"
+            echo "::error::Could not fetch Wine and Wine Staging $FERRY_VERSION (network, or the Wine Staging tag isn't published yet). No issue opened; the next run tries again."
+            exit 1
           fi
           if ! wine_apply_base "$work/wine" "$work/staging" > "$work/base.log" 2>&1; then
             step=$(grep -E '^(    |==> Applying)' "$work/base.log" | tail -n 1 | sed 's/^[ =>]*//')
@@ -101,42 +133,78 @@ jobs:
           echo "All of patches/series applies on Wine Staging $FERRY_VERSION."
           echo "result=ok" >> "$GITHUB_OUTPUT"
 
-      - name: Commit the bump and push the tag
-        if: steps.check.outputs.result == 'ok'
+      # The bump commit and the tag go in one atomic push, so main never holds a new VERSION
+      # without its tag. A tag pushed with GITHUB_TOKEN doesn't start the tag-triggered Build, but
+      # workflow_dispatch started with GITHUB_TOKEN does run: so Build.yml is started on the tag
+      # (its publish step runs for any run on a tag). If that fails, the run is red and the next
+      # day's run starts Build again (action=dispatch).
+      - name: Commit, tag and start Build
+        if: steps.find.outputs.action != 'none' && steps.check.outputs.result != 'failed'
+        env:
+          ACTION: ${{ steps.find.outputs.action }}
+          TAG: ${{ steps.find.outputs.tag }}
+          NEWEST: ${{ steps.find.outputs.newest }}
+          COMMIT: ${{ steps.find.outputs.commit }}
         run: |
-          new=${{ steps.find.outputs.newest }}
-          tag=$new-ferry1
+          set -euo pipefail
           git config user.name Rhyvo
           git config user.email 208987291+rhyvo@users.noreply.github.com
-          git commit -am "Follow Wine Staging $new (macports-wine ${{ steps.find.outputs.commit }})"
-          git push origin "HEAD:$GITHUB_REF_NAME"
-          if [[ "$DRY_RUN" == true ]]; then
-            echo "DRY RUN: would push tag $tag at $(git rev-parse --short HEAD) and start Build on it. Nothing tagged."
-            exit 0
-          fi
-          git tag "$tag"
-          git push origin "refs/tags/$tag"
-          # A tag pushed with GITHUB_TOKEN doesn't start the tag-triggered Build. workflow_dispatch
-          # started with GITHUB_TOKEN does run, so start Build.yml on the tag: its "publish" step
-          # runs for any run whose ref is a tag, so this publishes the pre-release.
-          gh workflow run build.yml --ref "$tag"
-          echo "Pushed $tag and started Build on it."
+          start_build() {
+            local i
+            for i in 1 2 3; do
+              gh workflow run build.yml --ref "$TAG" && return 0
+              sleep 10
+            done
+            return 1
+          }
+          case "$ACTION" in
+            bump)
+              git commit -am "Follow Wine Staging $NEWEST (macports-wine $COMMIT)"
+              if [[ "$DRY_RUN" == true ]]; then
+                git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+                echo "DRY RUN: would push tag $TAG at $(git rev-parse --short HEAD) with the commit, and start Build on it. Nothing tagged."
+                exit 0
+              fi
+              git tag "$TAG"
+              git push --atomic origin "HEAD:refs/heads/$GITHUB_REF_NAME" "refs/tags/$TAG"
+              ;;
+            tag)
+              if [[ "$DRY_RUN" == true ]]; then
+                echo "DRY RUN: would push tag $TAG at $(git rev-parse --short HEAD) and start Build on it. Nothing tagged."
+                exit 0
+              fi
+              git tag "$TAG"
+              git push origin "refs/tags/$TAG"
+              ;;
+            dispatch)
+              if [[ "$DRY_RUN" == true ]]; then
+                echo "DRY RUN: would start Build on $TAG again. Nothing started."
+                exit 0
+              fi
+              ;;
+          esac
+          start_build
+          echo "Pushed $TAG (if new) and started Build on it."
 
       - name: Report the patch that failed
         if: steps.check.outputs.result == 'failed'
+        env:
+          NEWEST: ${{ steps.find.outputs.newest }}
+          CURRENT: ${{ steps.find.outputs.current }}
+          COMMIT: ${{ steps.find.outputs.commit }}
+          FAILED: ${{ steps.check.outputs.failed }}
         run: |
-          new=${{ steps.find.outputs.newest }}
-          title="Ferry's patches don't apply on Wine Staging $new"
+          title="Ferry's patches don't apply on Wine Staging $NEWEST"
           {
-            echo "The daily check found Wine Staging $new (macports-wine \`${{ steps.find.outputs.commit }}\`), but this does not apply on it:"
+            echo "The daily check found Wine Staging $NEWEST (macports-wine \`$COMMIT\`), but this does not apply on it:"
             echo
-            echo "**${{ steps.check.outputs.failed }}**"
+            echo "**$FAILED**"
             echo
             echo '```'
             cat "$RUNNER_TEMP/failure.txt"
             echo '```'
             echo
-            echo "VERSION stays at ${{ steps.find.outputs.current }}. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo "VERSION stays at $CURRENT. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
           } > "$RUNNER_TEMP/issue.md"
           if [[ "$DRY_RUN" == true ]]; then
             echo "DRY RUN: would open an issue in $GITHUB_REPOSITORY. Nothing opened."
