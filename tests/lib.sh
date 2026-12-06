@@ -162,7 +162,7 @@ run_wine_watched() {
             sample "$p" 2 -mayDie >"$log.sample" 2>/dev/null || true
             cat "$log.sample" >>"$log.samples"
             sed -n '/^Call graph:/,/^Total number in stack/p' "$log.sample" |
-                grep -E 'Thread_|ntdll\.so|wineserver|libsystem_kernel|win32u\.so' | grep -v '???' | sed 's/  */ /g' | head -n 150
+                grep -E 'Thread_|ntdll\.so|wineserver|libsystem_kernel|win32u\.so' | grep -v '???' | sed 's/  */ /g' | head -n 150 || true
         done
         rm -f "$log.sample"
         stop_prefix_processes "$prefix"

@@ -188,7 +188,7 @@ jobs:
         if: inputs.soak
         env:
           SOAK_LOGS: ${{ runner.temp }}/soak-logs
-          SOAK_BASELINE: ${{ inputs.soak_baseline && '1' || '' }}
+          SOAK_BASELINE: ${{ inputs.soak_baseline }}
         run: tests/msync-soak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
 
       - name: Keep the logs of failed soak runs

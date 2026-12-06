@@ -59,7 +59,7 @@ soak_mode() {
     done
 }
 
-[[ -z "${SOAK_BASELINE:-}" ]] || soak_mode unset
+[[ "${SOAK_BASELINE:-}" != 1 && "${SOAK_BASELINE:-}" != true ]] || soak_mode unset
 soak_mode msync
 
 export WINEMSYNC=1
