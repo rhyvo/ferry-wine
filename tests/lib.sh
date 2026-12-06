@@ -90,8 +90,10 @@ new_prefix() {
 # shows their environment), so a process is also the prefix's if it has a file (its working
 # folder, its .exe…) inside the prefix.
 pids_of_prefix() {
-    local prefix=$1 self=" " p=${BASHPID:-$$}
-    # never this script or its parent shells (a subshell may have cd'ed into the prefix)
+    local prefix=$1 self=" " p
+    # never this shell or its parents (a subshell may have cd'ed into the prefix); macOS's bash 3.2
+    # has no BASHPID, so ask a child for its parent's pid
+    p=$(sh -c 'ps -o ppid= -p $PPID' | tr -d ' ')
     while [[ -n "$p" && "$p" -gt 1 ]]; do self+="$p "; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
     {
         ps -axwwE -o pid=,command= | grep -E " WINEPREFIX=$prefix( |\$)" | awk '{print $1}'
