@@ -66,12 +66,14 @@ run_test() {
     else RESULT=$((RESULT - $(tr -d '\r' <"$LOG" | grep -E 'Test failed|Test succeeded inside todo' | grep -cE "$FLAKY" || true))); fi
 }
 
-# user32 msg test_timers_no_wnd (Sleep(150) around 100/200 ms timers) and test_ShowWindow's message
+# user32 msg test_timers_no_wnd (Sleep(150) around 100/200 ms timers), test_ShowWindow's message
 # orders, which depend on when Cocoa reports the window's new frame (WM_WINDOWPOSCHANGED before or
-# after activation); kernel32 sync test_timer_queue's todo and test_condvars_base's SRW wake
+# after activation), and test_PrintWindow's window of another process, black or not yet drawn
+# depending on whether that process painted it within its Sleep(100) loop (color 0 vs 0xff00, both
+# seen without MSync); kernel32 sync test_timer_queue's todo and test_condvars_base's SRW wake
 # (failed without MSync on CI, run 47635148182); ntdll sync test_completion_port_scheduling (wake
 # order after Sleep(40)).
-FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|[0-9]+: ShowWindow\(SW_[A-Z]+\): [0-9]+: |ShowWindow\(SW_RESTORE\):overlapped: 54:|Timer callback 0 expected 1 got 1|pSleepConditionVariableSRW should return TRUE on good wake|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
+FLAKY='did not get zero count as expected|did not get one count as expected|killing replaced timer did not work|[0-9]+: ShowWindow\(SW_[A-Z]+\): [0-9]+: |ShowWindow\(SW_RESTORE\):overlapped: 54:|: Got unexpected color (0|0xff00)\.$|Timer callback 0 expected 1 got 1|pSleepConditionVariableSRW should return TRUE on good wake|sync\.c:[0-9]+: Test failed: got [0-9]+, expected [0-9]+\.$'
 
 failure_lines() {
     tr -d '\r' <"$1" | grep -E 'Test failed|Test succeeded inside todo|unhandled exception' |
