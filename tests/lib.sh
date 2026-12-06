@@ -90,12 +90,14 @@ new_prefix() {
 # shows their environment), so a process is also the prefix's if it has a file (its working
 # folder, its .exe…) inside the prefix.
 pids_of_prefix() {
-    local prefix=$1
+    local prefix=$1 self=" " p=${BASHPID:-$$}
+    # never this script or its parent shells (a subshell may have cd'ed into the prefix)
+    while [[ -n "$p" && "$p" -gt 1 ]]; do self+="$p "; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
     {
         ps -axwwE -o pid=,command= | grep -E " WINEPREFIX=$prefix( |\$)" | awk '{print $1}'
         lsof -nP -w -u "$(id -u)" -F pn 2>/dev/null |
             awk -v p="$prefix" '/^p/ {pid = substr($0, 2)} /^n/ && (substr($0, 2) == p || index(substr($0, 2), p "/") == 1) {print pid}'
-    } | sort -un || true
+    } | sort -un | while read -r p; do [[ "$self" == *" $p "* ]] || echo "$p"; done || true
 }
 
 # stop_prefix_processes <prefix>: stops that prefix's wineserver, then kills what is left of it.
@@ -141,19 +143,26 @@ wait_wineserver() {
 }
 
 # run_wine_watched <seconds> <log> <prefix> <args…>: run_wine with its output in <log>. If it hasn't
-# ended after <seconds>, every thread of the prefix's processes is sampled (macOS `sample`) into the
-# log and printed, the prefix's processes are stopped, and it returns 124.
+# ended after <seconds>, every thread of the prefix's Wine processes is sampled (macOS `sample`):
+# the full samples go to <log>.samples, the Unix-side frames (ntdll, wineserver, the kernel's
+# waits) are printed; then the prefix's processes are stopped and it returns 124.
 run_wine_watched() {
-    local secs=$1 log=$2 prefix=$3 pid waited=0 code=0 p; shift 3
+    local secs=$1 log=$2 prefix=$3 pid waited=0 code=0 p cmd; shift 3
     WINE_TIMEOUT=$((secs + 120)) run_wine "$prefix" "$@" >"$log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null && (( waited < secs )); do sleep 2; waited=$((waited + 2)); done
     if kill -0 "$pid" 2>/dev/null; then
-        echo "  $*: no end after $secs s; where the prefix's threads are:"
+        echo "  $*: no end after $secs s; where the prefix's threads are (full samples: $log.samples):"
         for p in $(pids_of_prefix "$prefix"); do
-            echo "  == $p $(ps -o command= -p "$p" | cut -c1-100)"
-            sample "$p" 1 -mayDie 2>/dev/null | grep -E '^ +[0-9]+ ' | grep -vE ' \?\?\? |libsystem_|libdyld' | sed 's/  */ /g' | head -n 80
-        done | tee -a "$log"
+            cmd=$(ps -o command= -p "$p" 2>/dev/null) || continue
+            [[ "$cmd" =~ ^(/bin/bash|bash|tee|perl|timeout|sleep|sed|ps) ]] && continue
+            echo "  == $p ${cmd:0:100}"
+            sample "$p" 2 -mayDie >"$log.sample" 2>/dev/null || true
+            cat "$log.sample" >>"$log.samples"
+            sed -n '/^Call graph:/,/^Total number in stack/p' "$log.sample" |
+                grep -E 'Thread_|ntdll\.so|wineserver|libsystem_kernel|win32u\.so' | grep -v '???' | sed 's/  */ /g' | head -n 150
+        done
+        rm -f "$log.sample"
         stop_prefix_processes "$prefix"
         wait "$pid" 2>/dev/null || true
         return 124

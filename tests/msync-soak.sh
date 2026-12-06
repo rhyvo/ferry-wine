@@ -23,7 +23,7 @@ LOGS=${SOAK_LOGS:-$(mktemp -d "$TEST_TMP/ferry-wine-soak-logs.XXXXXX")}; mkdir -
 
 failed=0
 new_prefix prefix
-log="$prefix.log"; _cleanup_dirs+=("$log")
+log="$prefix.log"; _cleanup_dirs+=("$log" "$log.samples")
 run_wine "$prefix" wineboot -u >"$log" 2>&1 && wait_wineserver "$prefix" || { echo "wineboot failed"; exit 1; }
 grep -q '^msync: up and running' "$log" || { echo "FAIL: MSync not in use"; exit 1; }
 for arch in x86_64 i386; do
@@ -43,6 +43,7 @@ for arch in x86_64 i386; do
         if [[ -n "$bad" ]]; then
             failed=1
             cp "$log" "$LOGS/$arch-run$i.log"
+            [[ ! -f "$log.samples" ]] || mv "$log.samples" "$LOGS/$arch-run$i.samples"
             echo "FAIL: $arch run $i: $bad (full log: $LOGS/$arch-run$i.log)"
             tr -d '\r' <"$log" | grep -E 'Test failed|inside todo|err:|msync|exception|tests executed' | sort | uniq -c | sort -rn | head -n 25
         fi
