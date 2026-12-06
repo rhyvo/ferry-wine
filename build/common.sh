@@ -45,14 +45,15 @@ macports_install_deps() {
     $port -s -n upgrade --force $(printf '%s\n' $MP_RUNTIME_PORTS $libs | sort -u)
 }
 
-# wine_fetch <src> <staging>: Wine and Wine Staging at VERSION, into new folders.
+# wine_fetch <src> <staging>: Wine and Wine Staging at VERSION, into new folders. Returns 1 if
+# either download fails, also when the caller doesn't use set -e.
 wine_fetch() {
     rm -rf "$1" "$2"; mkdir -p "$1" "$2"
     echo "==> Fetching Wine $FERRY_VERSION and Wine Staging $FERRY_VERSION"
     curl -fsSL --retry 3 "https://github.com/wine-mirror/wine/archive/refs/tags/wine-$FERRY_VERSION.tar.gz" \
-        | tar -xz -C "$1" --strip-components 1
+        | tar -xz -C "$1" --strip-components 1 || return 1
     curl -fsSL --retry 3 "https://github.com/wine-staging/wine-staging/archive/refs/tags/v$FERRY_VERSION.tar.gz" \
-        | tar -xz -C "$2" --strip-components 1
+        | tar -xz -C "$2" --strip-components 1 || return 1
 }
 
 # wine_apply_base <src> <staging>: Wine Staging, then Gcenx's macOS fixes (build/upstream-patches),
