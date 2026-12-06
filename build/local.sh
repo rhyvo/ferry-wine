@@ -10,6 +10,8 @@
 #   build/local.sh rebuild         Applies patches/series again and rebuilds only what changed.
 #   build/local.sh package [tag]   Packages like CI: $FERRY_WINE_BUILD/out/ferry-wine-<tag>-macos-x64.tar.xz
 #                                  (tag defaults to "local"), for tests/smoke.sh and the like.
+#   build/local.sh conformance     Builds the Wine tests tests/conformance.sh runs into
+#                                  $FERRY_WINE_BUILD/out/conformance (after build).
 #
 # Everything lives in $FERRY_WINE_BUILD (default ~/ferry-wine-build): MacPorts in macports/,
 # Wine's source in wine/ (a git repo: tag "base" is Wine + Staging + Gcenx's patches), the build in
@@ -208,9 +210,17 @@ cmd_package() {
     rm -rf "$LB/pkg"
 }
 
+cmd_conformance() {
+    [[ -f "$BUILD/Makefile" ]] || die "run build/local.sh build first"
+    wine_env "$MP"
+    need_space "conformance tests"
+    JOBS=$JOBS "$FERRY_ROOT/build/conformance-tests.sh" "$BUILD" "$LB/out/conformance"
+}
+
 case "${1:-}" in
     deps) cmd_deps ;;
     build|rebuild) cmd_build ;;
     package) cmd_package "${2:-}" ;;
-    *) sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    conformance) cmd_conformance ;;
+    *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
