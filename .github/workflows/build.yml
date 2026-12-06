@@ -9,6 +9,10 @@ on:
         description: 'Also run tests/msync-soak.sh (kernel32 sync 25x per arch with MSync, then a 30-minute 16x8 stress run)'
         type: boolean
         default: false
+      soak_runs:
+        description: 'With soak: kernel32 sync runs per arch (and mode)'
+        type: string
+        default: '25'
       soak_baseline:
         description: 'With soak: also run kernel32 sync 25x per arch without MSync, for comparison'
         type: boolean
@@ -189,6 +193,7 @@ jobs:
         env:
           SOAK_LOGS: ${{ runner.temp }}/soak-logs
           SOAK_BASELINE: ${{ inputs.soak_baseline }}
+          SOAK_RUNS: ${{ inputs.soak_runs }}
         run: tests/msync-soak.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/ferry-wine-work/conformance" "$RUNNER_TEMP/syncstress.exe" "$RUNNER_TEMP/syncstress32.exe"
 
       - name: Keep the logs of failed soak runs
