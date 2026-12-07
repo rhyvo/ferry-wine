@@ -1,0 +1,96 @@
+Subject: server, winemac: GOG Galaxy fixes: loopback bind address, no Dock icon for its notifications.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
+- CodeWeavers bug 24472: macOS only lets programs bind to 127.0.0.1 of the loopback addresses,
+  and GOG Galaxy binds to another one (127.x.y.z), which failed. wineserver now binds such a
+  socket to 127.0.0.1 and logs that once. Not a full emulation of the other loopback addresses,
+  but enough for GOG Galaxy. Wine's own magic loopback address keeps its meaning.
+- CodeWeavers bug 24141: "GOG Galaxy Notifications Renderer.exe" no longer gets a Dock icon of its
+  own each time it shows a notification.
+
+Changes from the version in CodeWeavers' open-source Wine: CodeWeavers' open-source Wine finds the program by its Mac
+executable's name, which there is named after the Windows program; in this engine every Mac
+process is "wine", so the driver compares the Windows image name at start (like its other
+per-program options) and tells the Cocoa side. The bind address check reads the first byte
+instead of relying on byte order.
+Checked with GOG Galaxy in Ferry's launcher tests, not here.
+---
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 6f8cd8c..dd62006 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -235,6 +235,15 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+             NSString* title;
+             NSMenuItem* item;
+ 
++            /* CodeWeavers bug 24141: some helper programs (GOG Galaxy's notifications renderer)
++               get no Dock icon; still honour the activation request. */
++            if (no_dock_icon)
++            {
++                if (activateIfTransformed)
++                    [self tryToActivateIgnoringOtherApps:YES];
++                return;
++            }
++
+             [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+ 
+             if (activateIfTransformed)
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 52eb632..f3d96ef 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -119,6 +119,7 @@
+ extern bool retina_enabled;  /* Whether Retina mode is enabled via registry setting. */
+ extern bool retina_on;       /* Whether Retina mode is currently active (enabled and display is in default mode). */
+ extern bool enable_app_nap;
++extern bool no_dock_icon;  /* the program gets no Dock icon (CodeWeavers bug 24141) */
+ 
+ static inline CGRect cgrect_mac_from_win(CGRect rect)
+ {
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index 652b69c..c0e0639 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -55,6 +55,7 @@ bool retina_enabled = false;
+ bool enable_app_nap = false;
+  bool force_backing_store = FALSE;
+ bool windows_menus_in_menu_bar = true;
++bool no_dock_icon = false;
+ 
+ pthread_key_t macdrv_thread_data_key = 0;
+ UINT64 app_icon_callback = 0;
+@@ -284,6 +285,10 @@ static void setup_options(void)
+     if ((p = wcsrchr(appname, '\\'))) appname = p + 1;
+     len = lstrlenW(appname);
+ 
++    /* CodeWeavers bug 24141: GOG Galaxy's notifications renderer gets no Dock icon. */
++    asciiz_to_unicode(buffer, "GOG Galaxy Notifications Renderer.exe");
++    no_dock_icon = !wcsicmp(appname, buffer);
++
+     if (len && len < MAX_PATH)
+     {
+         HKEY tmpkey;
+diff --git a/server/sock.c b/server/sock.c
+index 1c11560..a7d62be 100644
+--- a/server/sock.c
++++ b/server/sock.c
+@@ -3241,6 +3241,19 @@ static void sock_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+ 
+         if (unix_addr.addr.sa_family == AF_INET)
+         {
++#ifdef __APPLE__
++            /* CodeWeavers bug 24472: macOS only lets programs bind to 127.0.0.1 of the loopback
++             * addresses, and GOG Galaxy binds to another one; bind to 127.0.0.1 instead. Not a
++             * full emulation of the other loopback addresses, but enough for it. */
++            if (((const unsigned char *)&unix_addr.in.sin_addr)[0] == 127 &&
++                unix_addr.in.sin_addr.s_addr != htonl( INADDR_LOOPBACK ) &&
++                memcmp( &unix_addr.in.sin_addr, magic_loopback_addr, 4 ))
++            {
++                static int warned;
++                if (!warned++) fprintf( stderr, "wineserver: binding to 127.0.0.1 instead of another loopback address (macOS allows only that one)\n" );
++                bind_addr.in.sin_addr.s_addr = htonl( INADDR_LOOPBACK );
++            }
++#endif
+             if (!memcmp( &unix_addr.in.sin_addr, magic_loopback_addr, 4 )
+                     || bind_to_interface( sock, &unix_addr.in ))
+                 bind_addr.in.sin_addr.s_addr = htonl( INADDR_ANY );

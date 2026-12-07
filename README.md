@@ -47,6 +47,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0013-cw-mf-nv12.patch` | Media Foundation's video decoders don't offer NV12 output on macOS, where it gave wrong colours or black video, so in-game videos play. From CodeWeavers' open-source Wine (CodeWeavers bug 26265). |
 | `0014-cw-rosetta-retranslate.patch` | Under Rosetta 2, code another process changes with `WriteProcessMemory` (launchers, overlays, mod loaders, trainers) is translated again instead of running its old form. From CodeWeavers' open-source Wine (CodeWeavers bug 18947). |
 | `0015-cw-launchers-acl.patch` | Battle.net's agent and the Epic Games Launcher get the file owners and ACLs they check for. From CodeWeavers' open-source Wine (CodeWeavers bugs 23881, 27245). |
+| `0016-cw-gog-galaxy.patch` | GOG Galaxy: a socket bound to another loopback address (127.x.y.z) binds to 127.0.0.1, the only one macOS allows, and its notifications renderer gets no Dock icon. From CodeWeavers' open-source Wine (CodeWeavers bugs 24472, 24141). |
 
 ## Releases
 
