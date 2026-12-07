@@ -17,23 +17,26 @@
 #     reads and writes through it are right (tests/programs/glmap.c, 32-bit; skipped without GL);
 #   - patch 0014: code another process changed with WriteProcessMemory runs in its new form
 #     (tests/programs/xprocwrite.c, 64-bit);
+#   - patch 0015: run as EpicGamesLauncher.exe, an owner-only GetNamedSecurityInfoW query (no DACL
+#     pointer) doesn't crash, and the owner and ACL come back rewritten (tests/programs/aclcheck.c);
 #   - patch 0019: WINENCPU=2 reports 2 processors, WINE_HEAP_ZERO_MEMORY=1 zeroes heap blocks
 #     (cpucheck.exe knobs).
 # On an Intel Mac everything runs natively and must pass too.
-# Usage: tests/cw-fixes.sh <engine .tar.xz | folder> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> [baseline engine]
+# Usage: tests/cw-fixes.sh <engine .tar.xz | folder> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> <aclcheck.exe> [baseline engine]
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o cpucheck.exe tests/programs/cpucheck.c
 #   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o wow64switch.exe tests/programs/wow64switch.c
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o modecount.exe tests/programs/modecount.c
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o xprocwrite.exe tests/programs/xprocwrite.c
 #   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o glmap.exe tests/programs/glmap.c -lopengl32 -lgdi32
+#   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o aclcheck.exe tests/programs/aclcheck.c -ladvapi32
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 
-[[ $# -eq 6 || $# -eq 7 ]] || { echo "Usage: $0 <engine> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> [baseline engine]" >&2; exit 2; }
-CPUCHECK=$2 SWITCH=$3 MODECOUNT=$4 XPROC=$5 GLMAP=$6 BASELINE=${7:-}
-for f in "$CPUCHECK" "$SWITCH" "$MODECOUNT" "$XPROC" "$GLMAP"; do [[ -f "$f" ]] || { echo "No $f" >&2; exit 2; }; done
+[[ $# -eq 7 || $# -eq 8 ]] || { echo "Usage: $0 <engine> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> <aclcheck.exe> [baseline engine]" >&2; exit 2; }
+CPUCHECK=$2 SWITCH=$3 MODECOUNT=$4 XPROC=$5 GLMAP=$6 ACLCHECK=$7 BASELINE=${8:-}
+for f in "$CPUCHECK" "$SWITCH" "$MODECOUNT" "$XPROC" "$GLMAP" "$ACLCHECK"; do [[ -f "$f" ]] || { echo "No $f" >&2; exit 2; }; done
 if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
 apple_silicon=$([[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" == 1 ]] && echo 1 || echo 0)
 
@@ -119,6 +122,17 @@ elif [[ "$x" != ok ]]; then fail "32-bit GL buffer map: ${x:-no result}"
 elif grep -q 'wow64_map_buffer remapped pointer' <<<"$out"; then pass "32-bit GL buffer map is remapped below 4 GB, reads and writes are right"
 elif grep -q 'wow64_map_buffer returning copy buffer' <<<"$out"; then fail "32-bit GL buffer map was copied instead of remapped"
 else pass "32-bit GL buffer map reads and writes are right (the driver's pointer was below 4 GB already)"; fi
+
+# 3c. aclcheck.exe as EpicGamesLauncher.exe (patch 0015)
+mkdir -p "$prefix/drive_c/acltest"
+cp "$ACLCHECK" "$prefix/drive_c/acltest/EpicGamesLauncher.exe"
+out=$(WINE_TIMEOUT=120 run_wine "$prefix" 'C:\acltest\EpicGamesLauncher.exe' 2>&1 | tr -d '\r') || true
+acl() { { grep -o "^$1=.*" <<<"$out" || true; } | head -n 1 | sed "s/^$1=//"; }
+if ! grep -qx ACL_DONE <<<"$out"; then fail "EpicGamesLauncher.exe's security queries crashed: $(tail -n 3 <<<"$out" | tr '\n' ' ')"
+elif [[ "$(acl ACL_OWNER_ONLY)" != ok ]]; then fail "owner-only GetNamedSecurityInfoW failed"
+elif [[ "$(acl OWNER)" != S-1-5-32-544 ]]; then fail "EpicGamesLauncher.exe sees owner $(acl OWNER), expected Administrators (S-1-5-32-544)"
+elif (( $(acl ACL_ENTRIES) < 3 )); then fail "EpicGamesLauncher.exe sees $(acl ACL_ENTRIES) ACL entries, expected the 3 added"
+else pass "as EpicGamesLauncher.exe, an owner-only query works, owner S-1-5-32-544, $(acl ACL_ENTRIES) ACL entries"; fi
 
 # 4. cpucheck.exe knobs (patch 0019)
 out=$(WINE_TIMEOUT=120 run_wine "$prefix" "$CPUCHECK" knobs 2>&1 | tr -d '\r') || true

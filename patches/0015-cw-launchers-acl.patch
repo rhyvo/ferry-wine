@@ -8,14 +8,17 @@ everywhere. Wine's files have neither, so both refused to work. For those two pr
 GetNamedSecurityInfoW on a file now returns a descriptor with that owner and those ACL entries
 added (the entries the programs set themselves with SetEntriesInAclW), and logs a WARN.
 
-Changes from the version in CodeWeavers' open-source Wine: comments, and the helper is static.
-Checked with the launchers in Ferry's launcher tests, not here.
+Changes from the version in CodeWeavers' open-source Wine: the starting DACL comes from the
+descriptor GetNamedSecurityInfoW returns, not from the caller's DACL pointer, which may be NULL (an
+owner-only query crashed the launcher); comments, and the helper is static.
+Tested by tests/cw-fixes.sh with tests/programs/aclcheck.c, run as EpicGamesLauncher.exe; the
+launchers themselves are checked in Ferry's launcher tests.
 ---
 diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
-index b6f91af..a3366d2 100644
+index b6f91af..53dbb82 100644
 --- a/dlls/advapi32/security.c
 +++ b/dlls/advapi32/security.c
-@@ -2761,6 +2761,184 @@ DWORD WINAPI GetNamedSecurityInfoA(const char *pObjectName,
+@@ -2761,6 +2761,189 @@ DWORD WINAPI GetNamedSecurityInfoA(const char *pObjectName,
      return r;
  }
  
@@ -125,8 +128,9 @@ index b6f91af..a3366d2 100644
 +    MAX_SID new_owner;
 +    EXPLICIT_ACCESS_W entries[3] = { 0 };
 +    int i;
-+    PACL new_dacl;
++    PACL new_dacl, old_dacl = NULL;
 +    PSECURITY_DESCRIPTOR old_sd, new_sd;
++    BOOL present, defaulted;
 +    DWORD err;
 +
 +    WARN("HACK: adjusting owner and ACLs for Battle.net/Epic\n");
@@ -173,7 +177,11 @@ index b6f91af..a3366d2 100644
 +    new_owner.SubAuthority[0] = SECURITY_BUILTIN_DOMAIN_RID;
 +    new_owner.SubAuthority[1] = DOMAIN_ALIAS_RID_ADMINS;
 +
-+    err = SetEntriesInAclW(3, entries, *dacl, &new_dacl);
++    /* the caller may not have asked for the DACL (an owner-only query): start from the
++       descriptor's own, if it has one */
++    if (!GetSecurityDescriptorDacl(*descriptor, &present, &old_dacl, &defaulted) || !present)
++        old_dacl = NULL;
++    err = SetEntriesInAclW(3, entries, old_dacl, &new_dacl);
 +    if (err != ERROR_SUCCESS)
 +    {
 +        ERR("HACK: SetEntriesInAclW error %08lx\n", err);
@@ -200,7 +208,7 @@ index b6f91af..a3366d2 100644
  /******************************************************************************
   * GetNamedSecurityInfoW [ADVAPI32.@]
   */
-@@ -2812,6 +2990,18 @@ DWORD WINAPI GetNamedSecurityInfoW( const WCHAR *name, SE_OBJECT_TYPE type,
+@@ -2812,6 +2995,18 @@ DWORD WINAPI GetNamedSecurityInfoW( const WCHAR *name, SE_OBJECT_TYPE type,
          {
              err = GetSecurityInfo( handle, type, info, owner, group, dacl, sacl, descriptor );
              CloseHandle( handle );
