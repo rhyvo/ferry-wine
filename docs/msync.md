@@ -128,8 +128,10 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
 
 - `PulseEvent` sets and resets the event with a yield in between, so a waiter can miss it, as in
   esync. It is rarely used (Microsoft calls it unreliable).
-- The reference count in shared memory is 16 bits: one object referenced by more than 65,535
-  running programs at once would overflow (references of exited programs are dropped).
+- The reference count in shared memory is 16 bits and counts handles, not programs: each handle a
+  program waits on or signals through MSync holds one reference, so one object with more than
+  65,535 such handles open at once, across all programs, would overflow (references of exited
+  programs are dropped).
 - Relative timeouts are measured on the system clock, not a monotonic one.
 - `GetTickCount` comes from wineserver, which updates it whenever it wakes, at least every 16 ms.
   With MSync it wakes far less often, so the tick count moves in ~16 ms steps, as on Windows, and
