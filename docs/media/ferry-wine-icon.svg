@@ -5,7 +5,7 @@
       <stop offset="0" stop-color="#1F2A5C"/><stop offset="0.6" stop-color="#1A6482"/><stop offset="1" stop-color="#176E8C"/>
     </linearGradient>
     <linearGradient id="wine" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#45AFCB"/><stop offset="1" stop-color="#16658A"/>
+      <stop offset="0" stop-color="#B8233F"/><stop offset="1" stop-color="#5A0C22"/>
     </linearGradient>
     <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#3FA6C4"/><stop offset="1" stop-color="#155F86"/>
@@ -28,7 +28,7 @@
     </g>
     <!-- wine: Ferry's sea in the glass -->
     <path d="M300,446 C360,424 420,424 470,442 C520,460 570,460 620,442 C670,424 710,424 740,436 L740,640 L300,640 Z" fill="url(#wine)"/>
-    <path d="M300,446 C360,424 420,424 470,442 C520,460 570,460 620,442 C670,424 710,424 740,436" fill="none" stroke="#D8F3F8" stroke-width="12"/>
+    <path d="M300,446 C360,424 420,424 470,442 C520,460 570,460 620,442 C670,424 710,424 740,436" fill="none" stroke="#F4A9B8" stroke-width="12"/>
   </g>
   <!-- glass outline, stem and foot -->
   <path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
