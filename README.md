@@ -42,6 +42,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0008-cw-wow64-switch.patch` | Under Rosetta 2, 32-bit programs switch to 64-bit code and back with lcall/lretq instead of ljmp, which raced with thread suspension (random crashes and hangs). From CodeWeavers' open-source Wine (CodeWeavers bug 20760). |
 | `0009-cw-opengl-32bit-maps.patch` | A 32-bit program's GL buffer maps above 4 GB are mapped a second time below 4 GB (`mach_vm_remap`) instead of copied, so they are faster and persistent maps work. From CodeWeavers' open-source Wine (no bug number there). |
 | `0010-cw-display-modes.patch` | On Apple silicon every valid display mode is listed, not only those macOS marks "safe", so games offer all resolutions. From CodeWeavers' open-source Wine (CodeWeavers bug 18576). |
+| `0011-cw-winebus-ps-rumble.patch` | Rumble works for PS4 and PS5 controllers over Bluetooth. From CodeWeavers' open-source Wine (CodeWeavers bug 19629). |
 
 ## Releases
 
