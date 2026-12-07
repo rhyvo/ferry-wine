@@ -28,6 +28,7 @@ for arch in x86_64 i386; do
 done
 if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
 
+export WATCH_BACKTRACE=1   # a hung test also gets winedbg backtraces of its threads
 OUT=$(mktemp -d "$TEST_TMP/ferry-wine-conformance.XXXXXX")
 _cleanup_dirs+=("$OUT")
 
