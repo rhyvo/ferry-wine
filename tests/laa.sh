@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests WINE_LARGE_ADDRESS_AWARE=1 (patches/0001-ntdll-WINE_LARGE_ADDRESS_AWARE.patch): it makes a
-# 32-bit program large address aware, so it can use up to 4 GB.
+# 32-bit program large address aware, so it can use up to 4 GB. Also patch 0012: the same from
+# HKCU\Software\Wine\AppDefaults\<app.exe>\LargeAddressAware, and GlobalMemoryStatus agreeing.
 # Usage: tests/laa.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <laa.exe>
 # laa.exe is tests/programs/laa.c built with Wine's mingw, explicitly not large address aware
 # (lld's MinGW driver has no --disable-large-address-aware; -Xlink passes the switch to its PE linker):
@@ -47,6 +48,37 @@ else fail "with WINE_LARGE_ADDRESS_AWARE=1, MAX_ADDRESS=0x$max should be above 0
 out=$(WINE_LARGE_ADDRESS_AWARE=1 run_wine "$prefix" cmd /c echo ok64 2>&1 | tr -d '\r') || true
 if grep -qx ok64 <<<"$out"; then pass "with WINE_LARGE_ADDRESS_AWARE=1, 64-bit cmd /c echo ok64"
 else fail "with WINE_LARGE_ADDRESS_AWARE=1, 64-bit cmd /c echo ok64 printed: $out"; fi
+
+# total_virtual: laa.exe's TOTAL_VIRTUAL (GlobalMemoryStatus), in hex without the 0x.
+total_virtual() { run_wine "$prefix" "$LAA_EXE" 2>&1 | tr -d '\r' | sed -n 's/^TOTAL_VIRTUAL=0x//p'; }
+
+# 4. GlobalMemoryStatus agrees (patch 0012): 2 GB at most without the variable, more with it.
+tv=$(total_virtual) || true
+if [[ -z "$tv" ]]; then fail "laa.exe printed no TOTAL_VIRTUAL"
+elif (( 16#$tv <= 0x7fffffff )); then pass "without the variable, GlobalMemoryStatus total virtual 0x$tv is 2 GB at most"
+else fail "without the variable, GlobalMemoryStatus total virtual 0x$tv should be 2 GB at most"; fi
+tv=$(WINE_LARGE_ADDRESS_AWARE=1 total_virtual) || true
+if [[ -z "$tv" ]]; then fail "with WINE_LARGE_ADDRESS_AWARE=1, laa.exe printed no TOTAL_VIRTUAL"
+elif (( 16#$tv > 0x7fffffff )); then pass "with WINE_LARGE_ADDRESS_AWARE=1, GlobalMemoryStatus total virtual 0x$tv is above 2 GB"
+else fail "with WINE_LARGE_ADDRESS_AWARE=1, GlobalMemoryStatus total virtual 0x$tv should be above 2 GB"; fi
+
+# 5. HKCU\Software\Wine\AppDefaults\laa.exe\LargeAddressAware (patch 0012): 0 changes nothing, 1 is
+# the same as the variable.
+key="HKCU\\Software\\Wine\\AppDefaults\\$(basename "$LAA_EXE")"
+for v in 0 1; do
+    if ! run_wine "$prefix" reg add "$key" /v LargeAddressAware /t REG_DWORD /d $v /f >/dev/null 2>&1; then
+        fail "reg add $key LargeAddressAware=$v failed"; continue
+    fi
+    max=$(max_address) || true
+    tv=$(total_virtual) || true
+    if [[ -z "$max" || -z "$tv" ]]; then fail "with LargeAddressAware=$v, laa.exe printed no MAX_ADDRESS or TOTAL_VIRTUAL"
+    elif [[ $v == 0 ]] && (( 16#$max < 0x80000000 && 16#$tv <= 0x7fffffff )); then
+        pass "with LargeAddressAware=0, MAX_ADDRESS=0x$max and total virtual 0x$tv stay below 2 GB"
+    elif [[ $v == 1 ]] && (( 16#$max > 0x80000000 && 16#$tv > 0x7fffffff )); then
+        pass "with LargeAddressAware=1, MAX_ADDRESS=0x$max and total virtual 0x$tv are above 2 GB"
+    else fail "with LargeAddressAware=$v, MAX_ADDRESS=0x$max, total virtual 0x$tv"; fi
+done
+run_wine "$prefix" reg delete "$key" /f >/dev/null 2>&1 || true
 
 if [[ $failures -eq 0 ]]; then
     echo "LAA test PASSED"
