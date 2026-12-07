@@ -62,7 +62,7 @@ no_program_menus() { ! bar | grep -qxE 'File|View|Help'; }
 logged() { [[ -f "$log" ]] && tr -d '\r' <"$log" | grep -qx "$1"; }
 edit_menus() { bar | grep -cx Edit || true; }
 # edit_copy_shortcut: the shortcut shown for Edit > Copy (⌃C: menutest's own menu; ⌘C: the Mac one).
-edit_copy_shortcut() { mb items "$pid" Edit 2>/dev/null | awk -F '\t' '$1 == "Copy" {print $4; exit}'; }
+edit_copy_shortcut() { { mb items "$pid" Edit 2>/dev/null || true; } | awk -F '\t' '$1 == "Copy" {print $4; exit}'; }
 
 echo "==> Prefix $prefix"
 start_menutest
