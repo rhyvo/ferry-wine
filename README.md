@@ -100,6 +100,7 @@ MacPorts and its dependencies are cached between runs, keyed on `build/pins.env`
 - [Wine Staging](https://gitlab.winehq.org/wine/wine-staging), the patch set on top of Wine.
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
 - [marzent's wine-msync](https://github.com/marzent/wine-msync), the MSync design behind patch 0005, and CodeWeavers' open-source Wine, whose port of it to Wine 11 patch 0005 is taken from (LGPL-2.1-or-later; see `docs/msync.md`).
+- CodeWeavers' open-source Wine (26.3, LGPL-2.1-or-later), the source of patches 0007 to 0022; what it adds over upstream Wine and how each change was chosen is in `docs/codeweavers-changes-catalog.md`.
 - [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), whose Steam launcher rule (`dlls/kernelbase/launchers.c`, LGPL-2.1-or-later) is the approach behind patch 0002: Steam's browser process gets switches that keep CEF's drawing in one process. Patch 0002 is Ferry's own implementation of it.
 
 ## Building on a Mac
