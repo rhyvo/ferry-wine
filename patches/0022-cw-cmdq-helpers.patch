@@ -1,0 +1,254 @@
+Subject: winemac: Quitting a launcher with Command-Q also quits its helper processes.
+
+From CodeWeavers' open-source Wine 26.3 (CodeWeavers bugs 22310, 23655 and 24199, LGPL 2.1 or
+later). When a Windows program quits through Cocoa (Command-Q, the Dock's Quit) and agrees to quit,
+winemac posts a distributed notification; the other Wine processes of the same prefix
+(WINEPREFIX, WINECONFIGDIR) that belong to its family quit too, so no orphaned helpers stay behind:
+- Steam ("Valve.Steam.Client", bug 22310) and the Rockstar Games Launcher / Social Club
+  ("RockstarGames.SocialClub.UI.Final", bug 23655): processes with the same AppUserModelID;
+- the Epic Games Launcher (bug 24199): its EpicWebHelper.exe processes.
+A process that quits because of such a notification doesn't post one itself.
+
+Changes from the version in CodeWeavers' open-source Wine: CodeWeavers' open-source Wine adds driver entry points so that
+SetCurrentProcessExplicitAppUserModelID tells winemac the AppUserModelID. In 11.23 shcore keeps it in
+the process parameters (WindowTitle with STARTF_TITLEISAPPID), so winemac reads it from there (the
+32-bit parameters for a 32-bit program such as Steam), with no new entry points. The program's file
+name comes from its Windows image path instead of the Mac executable's name (always "wine" in this
+engine), compared without case.
+Checked with the launchers in Ferry's launcher tests, not here.
+---
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index 39d60ea..3f7980d 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -94,6 +94,7 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     NSImage* applicationIcon;
+ 
+     BOOL beenActive;
++    BOOL terminatingDueToExternalRequest;
+ 
+     NSMutableSet* windowsBeingDragged;
+ 
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 0a4c838..15c6f80 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -41,6 +41,17 @@
+ // Internal distributed notification to handle cooperative app activation in Sonoma.
+ static NSString* const WineAppWillActivateNotification = @"WineAppWillActivateNotification";
+ 
++// From CodeWeavers' open-source Wine (CodeWeavers bugs 22310, 23655 and 24199): posted on the
++// distributed notification center when an app quits through Cocoa (Command-Q, the Dock) and
++// related apps should quit too: those in the same prefix with the same AppUserModelID, or with the
++// given program file name.
++static NSString* const WineExternalQuitRequestNotification = @"WineExternalQuitRequestNotification";
++static NSString* const WineExternalQuitNotificationAUMIDKey = @"AUMID";
++static NSString* const WineExternalQuitNotificationExeNameKey = @"ExeName";
++static NSString* const WineExternalQuitNotificationSourcePIDKey = @"SourcePID";
++static NSString* const WineExternalQuitNotificationWineConfigDirKey = @"WineConfigDir";
++static NSString* const WineExternalQuitNotificationWinePrefixKey = @"WinePrefix";
++
+ // Posted in-process by winecoreaudio around macOS's microphone permission dialog.
+ static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
+ static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
+@@ -2054,6 +2065,12 @@ - (void) setupObservations
+             temporarilyIgnoreResignEventsForDialog = FALSE;
+         }];
+ 
++        [dnc addObserver:self
++                selector:@selector(handleExternalQuitRequest:)
++                    name:WineExternalQuitRequestNotification
++                  object:nil
++      suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
++
+         if ([NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
+         {
+             /* App activation cooperation, starting in macOS 14 Sonoma. */
+@@ -2150,6 +2167,93 @@ - (void) tryToActivateIgnoringOtherApps:(BOOL)ignore
+         [NSApp activate];
+      }
+ 
++    /* Another app of this prefix quit through Cocoa: quit too if we are one of its family. */
++    - (void) handleExternalQuitRequest:(NSNotification *)notification
++    {
++        NSString *targetAUMID, *targetExeName, *ourAUMID, *ourExeName;
++        NSProcessInfo *ourProcess = [NSProcessInfo processInfo];
++        NSString *ourConfigDir, *otherConfigDir, *ourPrefix, *otherPrefix;
++        BOOL match;
++
++        // Ignore requests from ourself
++        if ([notification.userInfo[WineExternalQuitNotificationSourcePIDKey] intValue] == ourProcess.processIdentifier)
++            return;
++
++        targetAUMID = notification.userInfo[WineExternalQuitNotificationAUMIDKey];
++        targetExeName = notification.userInfo[WineExternalQuitNotificationExeNameKey];
++        if (!targetAUMID.length && !targetExeName.length) return;
++
++        ourAUMID = [(NSString *)macdrv_copy_app_user_model_id() autorelease];
++        ourExeName = [(NSString *)macdrv_copy_app_exe_name() autorelease];
++        match = (!targetAUMID.length || [ourAUMID isEqualToString:targetAUMID]) &&
++                (!targetExeName.length || [ourExeName caseInsensitiveCompare:targetExeName] == NSOrderedSame);
++        if (!match) return;
++
++        // AUMID or EXE name matches. Make sure it's from the same prefix.
++        ourConfigDir = ourProcess.environment[@"WINECONFIGDIR"];
++        otherConfigDir = notification.userInfo[WineExternalQuitNotificationWineConfigDirKey];
++        if (ourConfigDir.length && otherConfigDir.length && ![ourConfigDir isEqualToString:otherConfigDir])
++            return;
++
++        ourPrefix = ourProcess.environment[@"WINEPREFIX"];
++        otherPrefix = notification.userInfo[WineExternalQuitNotificationWinePrefixKey];
++        if (ourPrefix.length && otherPrefix.length && ![ourPrefix isEqualToString:otherPrefix])
++            return;
++
++        terminatingDueToExternalRequest = YES;
++        [NSApp terminate:NSApp];
++    }
++
++    /* We are quitting through Cocoa: tell our family. Only for the launchers that need it:
++       Steam's and Rockstar's by AppUserModelID; the Epic Games Launcher's web helpers by name. */
++    - (void) postExternalQuitRequest
++    {
++        static NSArray *familyAUMIDs;
++        static dispatch_once_t onceToken;
++        NSProcessInfo *process = [NSProcessInfo processInfo];
++        NSString *aumid, *ourExeName, *targetExeName = @"", *wineConfigDir, *winePrefix;
++
++        dispatch_once(&onceToken, ^{
++            familyAUMIDs = [@[
++                @"Valve.Steam.Client",                 /* CodeWeavers bug 22310 */
++                @"RockstarGames.SocialClub.UI.Final",  /* CodeWeavers bug 23655 */
++            ] retain];
++        });
++
++        aumid = [(NSString *)macdrv_copy_app_user_model_id() autorelease];
++        ourExeName = [(NSString *)macdrv_copy_app_exe_name() autorelease];
++        if ([ourExeName caseInsensitiveCompare:@"EpicGamesLauncher.exe"] == NSOrderedSame)
++            targetExeName = @"EpicWebHelper.exe";  /* CodeWeavers bug 24199 */
++        else if (!aumid.length || ![familyAUMIDs containsObject:aumid])
++            return;
++
++        wineConfigDir = process.environment[@"WINECONFIGDIR"];
++        winePrefix = process.environment[@"WINEPREFIX"];
++
++        [[NSDistributedNotificationCenter defaultCenter]
++            postNotificationName:WineExternalQuitRequestNotification
++                          object:nil
++                        userInfo:@{
++                            WineExternalQuitNotificationAUMIDKey: targetExeName.length ? @"" : aumid,
++                            WineExternalQuitNotificationExeNameKey: targetExeName,
++                            WineExternalQuitNotificationSourcePIDKey: @(process.processIdentifier),
++                            WineExternalQuitNotificationWineConfigDirKey: wineConfigDir ? wineConfigDir : @"",
++                            WineExternalQuitNotificationWinePrefixKey: winePrefix ? winePrefix : @"",
++                        }
++              deliverImmediately:YES];
++    }
++
++    - (void) handleApplicationShouldTerminateReply:(BOOL)reply
++    {
++        // A quit started here through Cocoa may take the program's family along.
++        if (reply && !terminatingDueToExternalRequest)
++            [self postExternalQuitRequest];
++        if (!reply)
++            terminatingDueToExternalRequest = NO;
++
++        [NSApp replyToApplicationShouldTerminate:reply];
++    }
++
+     static BOOL InputSourceShouldBeIgnored(TISInputSourceRef inputSource)
+     {
+         /* Certain system utilities are technically input sources, but we
+@@ -2713,7 +2817,7 @@ void macdrv_set_application_icon(CFArrayRef images)
+ void macdrv_quit_reply(int reply)
+ {
+     OnMainThread(^{
+-        [NSApp replyToApplicationShouldTerminate:reply];
++        [[WineApplicationController sharedController] handleApplicationShouldTerminateReply:reply];
+     });
+ }
+ 
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index c36ce2d..188015e 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -136,7 +136,9 @@
+ extern bool retina_enabled;  /* Whether Retina mode is enabled via registry setting. */
+ extern bool retina_on;       /* Whether Retina mode is currently active (enabled and display is in default mode). */
+ extern bool enable_app_nap;
+-extern bool no_dock_icon;  /* the program gets no Dock icon (CodeWeavers bug 24141) */
++extern bool no_dock_icon;
++extern CFStringRef macdrv_copy_app_user_model_id(void);
++extern CFStringRef macdrv_copy_app_exe_name(void);  /* the program gets no Dock icon (CodeWeavers bug 24141) */
+ 
+ static inline CGRect cgrect_mac_from_win(CGRect rect)
+ {
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index 8ff9af0..e6bebaa 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -59,6 +59,14 @@ bool enable_app_nap = false;
+ bool windows_menus_in_menu_bar = true;
+ bool no_dock_icon = false;
+ 
++/* For Command-Q quitting a launcher's whole family (CodeWeavers bugs 22310, 23655 and 24199): the
++ * program's file name, and its process parameters, where SetCurrentProcessExplicitAppUserModelID
++ * keeps the AppUserModelID (WindowTitle with STARTF_TITLEISAPPID), the 32-bit ones for a 32-bit
++ * program. Saved at start so the Cocoa thread can read them. */
++static WCHAR app_exe_name[MAX_PATH];
++static RTL_USER_PROCESS_PARAMETERS *app_params;
++static RTL_USER_PROCESS_PARAMETERS32 *app_params32;
++
+ pthread_key_t macdrv_thread_data_key = 0;
+ UINT64 app_icon_callback = 0;
+ UINT64 app_quit_request_callback = 0;
+@@ -66,6 +74,34 @@ UINT64 app_quit_request_callback = 0;
+ CFDictionaryRef localized_strings;
+ 
+ 
++/***********************************************************************
++ *              macdrv_copy_app_user_model_id
++ *
++ * The program's AppUserModelID, or NULL. Any thread.
++ */
++CFStringRef macdrv_copy_app_user_model_id(void)
++{
++    if (app_params32 && (app_params32->dwFlags & STARTF_TITLEISAPPID) && app_params32->WindowTitle.Buffer)
++        return CFStringCreateWithCharacters(NULL, ULongToPtr(app_params32->WindowTitle.Buffer),
++                                            app_params32->WindowTitle.Length / sizeof(WCHAR));
++    if (app_params && (app_params->dwFlags & STARTF_TITLEISAPPID) && app_params->WindowTitle.Buffer)
++        return CFStringCreateWithCharacters(NULL, app_params->WindowTitle.Buffer,
++                                            app_params->WindowTitle.Length / sizeof(WCHAR));
++    return NULL;
++}
++
++
++/***********************************************************************
++ *              macdrv_copy_app_exe_name
++ *
++ * The program's file name, such as "steam.exe". Any thread.
++ */
++CFStringRef macdrv_copy_app_exe_name(void)
++{
++    return CFStringCreateWithCharacters(NULL, app_exe_name, lstrlenW(app_exe_name));
++}
++
++
+ /**************************************************************************
+  *              debugstr_cf
+  */
+@@ -287,6 +323,15 @@ static void setup_options(void)
+     if ((p = wcsrchr(appname, '\\'))) appname = p + 1;
+     len = lstrlenW(appname);
+ 
++    if (len && len < MAX_PATH) memcpy(app_exe_name, appname, (len + 1) * sizeof(WCHAR));
++    app_params = RtlGetCurrentPeb()->ProcessParameters;
++    if (NtCurrentTeb()->WowTebOffset)
++    {
++        TEB32 *teb32 = (TEB32 *)((char *)NtCurrentTeb() + NtCurrentTeb()->WowTebOffset);
++        PEB32 *peb32 = ULongToPtr(teb32->Peb);
++        app_params32 = ULongToPtr(peb32->ProcessParameters);
++    }
++
+     /* CodeWeavers bug 24141: GOG Galaxy's notifications renderer gets no Dock icon. */
+     asciiz_to_unicode(buffer, "GOG Galaxy Notifications Renderer.exe");
+     no_dock_icon = !wcsicmp(appname, buffer);

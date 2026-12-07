@@ -53,6 +53,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0019-cw-heap-cpu-knobs.patch` | Per-game knobs: `WINE_HEAP_ZERO_MEMORY=1` makes the process heap zero every allocation (games that read uninitialised memory), `WINENCPU=<n>` reports at most n processors (old games that crash with many cores). Unset, nothing changes. From CodeWeavers' open-source Wine (CodeWeavers bugs 23394, 23427, 24711). |
 | `0020-cw-mic-permission.patch` | Before recording starts, Wine asks for macOS's microphone permission if it hasn't been given or refused yet, and says clearly when it was refused; a full-screen game keeps its displays and focus through the dialog. The app that starts Wine needs `NSMicrophoneUsageDescription` in its Info.plist. From CodeWeavers' open-source Wine. |
 | `0021-cw-mac-edit-menu.patch` | A Mac Edit menu (Undo, Cut, Copy, Paste, Delete, Select All, with ⌘Z/X/C/V/A) whose commands reach the program as Ctrl+key (`EditMenu` = `key`, the default) or as `WM_COPY`, `WM_PASTE`… (`message`); any other value turns it off. It shows only while the front window has no menus of its own in the menu bar (patch 0004), so there is never a second Edit menu. From CodeWeavers' open-source Wine (CodeWeavers bug 10912). |
+| `0022-cw-cmdq-helpers.patch` | Quitting Steam, the Rockstar Games Launcher or the Epic Games Launcher with ⌘Q or the Dock also quits their helper processes in the same prefix (by AppUserModelID, or `EpicWebHelper.exe`). From CodeWeavers' open-source Wine (CodeWeavers bugs 22310, 23655, 24199). |
 
 ## Releases
 
