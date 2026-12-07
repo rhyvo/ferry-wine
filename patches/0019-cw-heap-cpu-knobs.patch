@@ -1,0 +1,98 @@
+Subject: ntdll: Per-game knobs WINE_HEAP_ZERO_MEMORY=1 and WINENCPU=<n>.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
+- CodeWeavers bugs 23394 and 23427: WINE_HEAP_ZERO_MEMORY=1 makes the process heap zero every
+  allocation, for games that read memory they never initialised and crash on whatever is left
+  there (Windows' heap often happens to give zeroed memory). One WARN line when it is on.
+- CodeWeavers bug 24711: WINENCPU=<n> reports at most n processors (GetSystemInfo, the PEB,
+  NtQuerySystemInformation), for old games that crash on machines with many cores. The processor
+  topology stays consistent: never more packages or physical cores than logical processors, and
+  cache sharing that divides the processor count.
+
+Unset, nothing changes. Changes from the version in CodeWeavers' open-source Wine: the environment variable is read with
+RtlQueryEnvironmentVariable (11.23 has no get_env helper in the loader), in 11.23's init_cpu_info,
+and the messages are WARNs. Not ported: WINE_SIMULATE_WRITECOPY (CodeWeavers bug 22996), which the
+plan lists as optional. Tested by tests/cw-fixes.sh with tests/programs/cpucheck.c ("knobs").
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 4f836b1..4d13b4a 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -4561,13 +4561,26 @@ void loader_init( CONTEXT *context, void **entry )
+         PEB *peb = NtCurrentTeb()->Peb;
+         void *ntdll_module;
+         unsigned int i;
++        ULONG heap_flags = HEAP_GROWABLE;
++        WCHAR env_str[16];
++        SIZE_T env_len;
+ 
+         peb->LdrData            = &ldr;
+         peb->FastPebLock        = &peb_lock;
+         peb->TlsBitmap          = &tls_bitmap;
+         peb->TlsExpansionBitmap = &tls_expansion_bitmap;
+         peb->LoaderLock         = &loader_section;
+-        peb->ProcessHeap        = RtlCreateHeap( HEAP_GROWABLE, NULL, 0, 0, NULL, NULL );
++
++        /* CodeWeavers bugs 23394 and 23427: WINE_HEAP_ZERO_MEMORY=1 makes the process heap zero
++         * every allocation, for programs that read memory they never initialised and crash on
++         * what Windows' heap happens to leave there. */
++        if (!RtlQueryEnvironmentVariable( NULL, L"WINE_HEAP_ZERO_MEMORY", 21, env_str, ARRAY_SIZE(env_str), &env_len ) &&
++            env_str[0] == '1')
++        {
++            WARN( "WINE_HEAP_ZERO_MEMORY=1: the process heap zeroes every allocation\n" );
++            heap_flags |= HEAP_ZERO_MEMORY;
++        }
++        peb->ProcessHeap        = RtlCreateHeap( heap_flags, NULL, 0, 0, NULL, NULL );
+ 
+         RtlInitializeBitMap( &tls_bitmap, peb->TlsBitmapBits, sizeof(peb->TlsBitmapBits) * 8 );
+         RtlInitializeBitMap( &tls_expansion_bitmap, peb->TlsExpansionBitmapBits,
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 83084b8..3024f65 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -1389,6 +1389,11 @@ static NTSTATUS create_logical_proc_info(void)
+     if (sysctlbyname("hw.physicalcpu", &cores_no, &size, NULL, 0))
+         cores_no = lcpu_no;
+ 
++    /* With WINENCPU there can be fewer logical processors than the Mac has cores: never report
++     * more packages or physical cores than logical processors (CodeWeavers bug 24711). */
++    pkgs_no = min(pkgs_no, lcpu_no);
++    cores_no = min(cores_no, lcpu_no);
++
+     TRACE("%u logical CPUs from %u physical cores across %u packages\n",
+             lcpu_no, cores_no, pkgs_no);
+ 
+@@ -1451,6 +1456,12 @@ static NTSTATUS create_logical_proc_info(void)
+         cache_sharing[4] = cache_sharing[3];
+         cache_sharing[3] = cache_sharing[2];
+         cache_sharing[2] = cache_sharing[1];
++
++        /* With WINENCPU, the processor count must stay a multiple of the logical processors
++         * sharing a cache (CodeWeavers bug 24711). */
++        if (cache_sharing[4] && (lcpu_no % cache_sharing[4])) cache_sharing[4] = 1;
++        if (cache_sharing[3] && (lcpu_no % cache_sharing[3])) cache_sharing[3] = 1;
++        if (cache_sharing[2] && (lcpu_no % cache_sharing[2])) cache_sharing[2] = 1;
+     }
+ 
+     for(p = 0; p < pkgs_no; ++p)
+@@ -1774,6 +1785,20 @@ void init_cpu_info(void)
+     else WARN("Failed to detect the number of processors.\n");
+ #else
+     FIXME("Detecting the number of processors is not supported.\n");
++#endif
++#ifdef __APPLE__
++    /* CodeWeavers bug 24711: WINENCPU=<n> reports at most n processors, for old games that
++     * crash with many cores. */
++    {
++        const char *ncpu = getenv( "WINENCPU" );
++        long n = ncpu ? atol( ncpu ) : 0;
++
++        if (n > 0 && n < cpu_count)
++        {
++            WARN( "WINENCPU: reporting %ld of %u processors\n", n, (unsigned int)cpu_count );
++            cpu_count = n;
++        }
++    }
+ #endif
+     init_cpu_model();
+     get_random( &process_cookie, sizeof(process_cookie) );
