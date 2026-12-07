@@ -3,8 +3,9 @@
  * main thread suspends each of them, reads its context and resumes it, 10,000 times in all: a
  * suspension is a SIGUSR1, which could land in the middle of a switch. Prints
  * SWITCH_OK suspends=10000 calls=<n> at the end, or nothing if the process crashed or hung.
- * With the argument "ldt" it instead sets a 16-bit LDT data segment with NtSetLdtEntries (patch
- * 0018) and prints LDT_STATUS=0x<status>; nothing if it hung. */
+ * With the argument "ldt" it instead sets a flat 32-bit, then a 16-bit LDT data segment with
+ * NtSetLdtEntries (patch 0018), printing LDT32_STATUS / LDT16_STATUS=0x<status> (nothing if it
+ * hung) and, when set, LDT32_READBACK / LDT16_READBACK=ok|bad from GetThreadSelectorEntry. */
 #include <windows.h>
 #include <stdio.h>
 #include <string.h>
@@ -27,20 +28,34 @@ static DWORD WINAPI worker(void *arg)
     return 0;
 }
 
-static int set_ldt(void)
+/* sets a data segment at sel, flat 32-bit (base 0, 4 GB) or 16-bit (64 KB), and reads it back */
+static void set_ldt_entry(const char *name, WORD sel, BOOL big)
 {
     LONG (WINAPI *pNtSetLdtEntries)(ULONG, ULONG, ULONG, ULONG, ULONG, ULONG) =
         (void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "NtSetLdtEntries");
-    LDT_ENTRY entry = { 0 };
+    LDT_ENTRY entry = { 0 }, back;
     LONG status;
 
-    if (!pNtSetLdtEntries) { printf("no NtSetLdtEntries\n"); return 1; }
     entry.LimitLow = 0xffff;
-    entry.HighWord.Bits.Type = 0x12;  /* data, read/write */
+    entry.HighWord.Bits.Type = 0x13;  /* data, read/write, accessed */
     entry.HighWord.Bits.Pres = 1;
-    entry.HighWord.Bits.Dpl = 3;      /* 16-bit (Default_Big = 0) */
-    status = pNtSetLdtEntries(0x0f, ((DWORD *)&entry)[0], ((DWORD *)&entry)[1], 0, 0, 0);
-    printf("LDT_STATUS=0x%08lx\n", status);
+    entry.HighWord.Bits.Dpl = 3;
+    entry.HighWord.Bits.Default_Big = big;
+    entry.HighWord.Bits.Granularity = big;
+    entry.HighWord.Bits.LimitHi = big ? 0xf : 0;
+    status = pNtSetLdtEntries(sel, ((DWORD *)&entry)[0], ((DWORD *)&entry)[1], 0, 0, 0);
+    printf("%s_STATUS=0x%08lx\n", name, status);
+    if (!status)
+        printf("%s_READBACK=%s\n", name, GetThreadSelectorEntry(GetCurrentThread(), sel, &back) &&
+               back.LimitLow == entry.LimitLow && back.HighWord.Bits.Pres &&
+               back.HighWord.Bits.Default_Big == big && (back.HighWord.Bits.Type & 0x1e) == 0x12 ? "ok" : "bad");
+}
+
+/* high slots, away from the entries Wine allocates from the bottom */
+static int set_ldt(void)
+{
+    set_ldt_entry("LDT32", (8000 << 3) | 7, TRUE);
+    set_ldt_entry("LDT16", (8001 << 3) | 7, FALSE);
     return 0;
 }
 

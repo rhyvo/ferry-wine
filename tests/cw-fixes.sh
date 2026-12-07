@@ -6,7 +6,8 @@
 #     (tests/programs/cpucheck.c, 64-bit);
 #   - patch 0008: 10,000 suspensions of threads switching between 32- and 64-bit code, without a
 #     crash or hang (tests/programs/wow64switch.c, 32-bit);
-#   - patch 0018: a 32-bit program setting a 16-bit LDT entry gets an answer instead of hanging
+#   - patch 0018: a 32-bit program sets a flat 32-bit LDT entry and reads it back (not refused), and
+#     a 16-bit one is set or, where Rosetta 2 doesn't support it, refused without hanging
 #     (wow64switch.exe ldt);
 #   - patch 0010: the display-mode count from EnumDisplaySettings (tests/programs/modecount.c). With
 #     a baseline engine as 6th argument, it must be higher than the baseline's on Apple silicon when
@@ -40,17 +41,20 @@ failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
 
-# mode_count <engine>: MODES= from modecount.exe under that engine (empty if none printed).
+# mode_count <engine> <variable>: MODES= from modecount.exe under that engine (empty if none
+# printed), stored in <variable>. Not `$(mode_count)`: a subshell would lose the cleanup
+# registration of the engine and prefix it makes.
 mode_count() {
-    local prefix
+    local prefix out
     use_engine "$1"
     new_prefix prefix
-    WINE_TIMEOUT=120 run_wine "$prefix" "$MODECOUNT" 2>/dev/null | tr -d '\r' | sed -n 's/^MODES=//p' || true
+    out=$(WINE_TIMEOUT=120 run_wine "$prefix" "$MODECOUNT" 2>/dev/null | tr -d '\r' | sed -n 's/^MODES=//p') || true
     WINEPREFIX="$prefix" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1 || true
+    printf -v "$2" '%s' "$out"
 }
 
 baseline_modes=
-if [[ -n "$BASELINE" ]]; then baseline_modes=$(mode_count "$BASELINE"); fi
+if [[ -n "$BASELINE" ]]; then mode_count "$BASELINE" baseline_modes; fi
 
 use_engine "$1"
 new_prefix prefix
@@ -87,11 +91,17 @@ out=$(WINE_TIMEOUT=300 run_wine "$prefix" "$SWITCH" 2>&1 | tr -d '\r') || true
 if line=$(grep -m1 '^SWITCH_OK' <<<"$out"); then pass "32-bit: $line"
 else fail "32-bit switch test didn't finish: $(tail -n 5 <<<"$out" | tr '\n' ' ')"; fi
 
-# 2b. wow64switch.exe ldt (patch 0018): setting a 16-bit LDT entry returns (it hung under Rosetta)
+# 2b. wow64switch.exe ldt (patch 0018): a flat 32-bit LDT entry is set and reads back (not refused); a
+#     16-bit one gets an answer instead of hanging: set, or refused where Rosetta 2 doesn't support it
 out=$(WINE_TIMEOUT=60 run_wine "$prefix" "$SWITCH" ldt 2>&1 | tr -d '\r') || true
-x=$(sed -n 's/^LDT_STATUS=//p' <<<"$out")
-if [[ -n "$x" ]]; then pass "32-bit NtSetLdtEntries returns (status $x)"
-else fail "32-bit NtSetLdtEntries didn't return within 60 s: $(tail -n 3 <<<"$out" | tr '\n' ' ')"; fi
+ldt() { { grep -o "$1=[0-9a-zx]*" <<<"$out" || true; } | head -n 1 | sed "s/^$1=//"; }  # Rosetta may print on the same line
+x=$(ldt LDT32_STATUS)
+if [[ "$x" == 0x00000000 && "$(ldt LDT32_READBACK)" == ok ]]; then pass "flat 32-bit LDT entry is set and reads back (not refused)"
+else fail "flat 32-bit LDT entry: status ${x:-none (hung?)}, read back $(ldt LDT32_READBACK)"; fi
+x=$(ldt LDT16_STATUS)
+if [[ "$x" == 0x00000000 && "$(ldt LDT16_READBACK)" == ok ]]; then pass "16-bit LDT entry is set and reads back"
+elif [[ "$x" == 0xc0000002 && "$(sysctl -n hw.optional.arm64 2>/dev/null)" == 1 ]]; then pass "16-bit LDT entry refused without hanging (Rosetta 2 doesn't support it here)"
+else fail "16-bit LDT entry: status ${x:-none, it hung}, read back $(ldt LDT16_READBACK)"; fi
 WINEPREFIX="$prefix" with_timeout 60 "$WINESERVER" -k >/dev/null 2>&1 || true
 
 # 3. xprocwrite.exe (patch 0014)

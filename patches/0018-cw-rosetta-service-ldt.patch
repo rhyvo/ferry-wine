@@ -1,43 +1,174 @@
-Subject: services, wow64: Rosetta 2 timing fixes: longer service start timeout, no LDT entries.
+Subject: services, ntdll: Rosetta 2 fixes: longer service start timeout, only unsupported LDT entries refused.
 
 From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
 - CodeWeavers bug 20218: services.exe waits 40 s instead of 10 s for a service to connect its
   pipe; some services (the Rockstar Games Launcher's) take 20 s or more to start under Rosetta 2
   and were killed as failed. The ServicesPipeTimeout registry value still overrides it.
-- CodeWeavers bugs 26470 and 26456: a 32-bit program setting LDT entries (16-bit segments, as some
-  old programs and installers do) hung under Rosetta 2. Under Rosetta (CPU brand "VirtualApple"),
-  wow64's NtSetLdtEntries now returns STATUS_NOT_IMPLEMENTED with a WARN instead.
+- CodeWeavers bugs 26470 and 26456: Rosetta 2 supports only some LDT entries. Setting a 16-bit
+  one, or a 32-bit one that isn't flat (a base other than 0, or a limit under 4 GB), prints
+  "rosetta error: LDT ... not supported" and hangs the program (with Wine's virtual memory lock
+  held) or aborts it, on macOS 27 too; flat 32-bit entries (the kind Wine itself uses) work.
+  CodeWeavers' version refuses every LDT entry under Rosetta (wow64 returns
+  STATUS_NOT_IMPLEMENTED); here only the kind that doesn't work is refused, found by a one-time
+  runtime probe per kind (flat 32-bit, or any other). Under Rosetta, the first NtSetLdtEntries with
+  a present entry of a kind starts a raw pthread that sets a data segment of that kind (a 16-bit
+  one stands for "other") the way ldt_set_entry does (i386_set_ldt) in the highest slot Wine
+  hasn't used (the probe runs before the program's entry is set, so no entry of Wine's or the
+  program's is touched; Rosetta doesn't support LDT_AUTO_ALLOC), reads it back (i386_get_ldt) and
+  clears it. If that doesn't finish within 5 seconds, fails or reads back wrong, NtSetLdtEntries
+  returns STATUS_NOT_IMPLEMENTED for entries of that kind from then on (one WARN, channel seh),
+  before taking the lock; the other kind, and clearing entries, work as before. Intel Macs never
+  probe.
 
-Changes from the version in CodeWeavers' open-source Wine: the Rosetta check is done once, and the message is a WARN.
-The LDT part is tested by tests/cw-fixes.sh with tests/programs/wow64switch.c ("ldt"); a service
-that starts slowly shows the other.
+Why a probe and not a macOS-version gate: CodeWeavers' source names no affected macOS or Rosetta
+versions (only the bug numbers and "Rosetta hangs if you try to set a 16-bit LDT"), and a gate
+would also refuse the flat 32-bit entries that work. On macOS 27 (Apple A18 Pro) the probe finds
+flat 32-bit entries working and 16-bit ones not.
+Tested by tests/cw-fixes.sh with tests/programs/wow64switch.c ("ldt": a flat 32-bit entry is set and
+read back with GetThreadSelectorEntry, not refused; a 16-bit one is set, or refused without hanging
+under Rosetta).
 ---
-diff --git a/dlls/wow64/virtual.c b/dlls/wow64/virtual.c
-index 605abe1..8bf3f17 100644
---- a/dlls/wow64/virtual.c
-+++ b/dlls/wow64/virtual.c
-@@ -810,6 +810,21 @@ NTSTATUS WINAPI wow64_NtSetLdtEntries( UINT *args )
-     ULONG sel2 = get_ulong( &args );
-     ULONG entry2_low = get_ulong( &args );
-     ULONG entry2_high = get_ulong( &args );
-+    static int rosetta = -1;
-+
-+    /* CodeWeavers bugs 26470 and 26456: 32-bit programs setting LDT entries (16-bit segments)
-+     * hang under Rosetta 2; report it as not implemented there instead. */
-+    if (rosetta == -1)
-+    {
-+        char buffer[64];
-+        rosetta = !NtQuerySystemInformation( SystemProcessorBrandString, buffer, sizeof(buffer), NULL ) &&
-+                  strstr( buffer, "VirtualApple" );
-+    }
-+    if (rosetta)
-+    {
-+        WARN( "not setting LDT entries under Rosetta 2\n" );
-+        return STATUS_NOT_IMPLEMENTED;
-+    }
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index 04e1b99..1ed34e6 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -2728,6 +2728,100 @@ static void sigsys_handler( int signal, siginfo_t *siginfo, void *_sigcontext )
+ #endif
  
-     return NtSetLdtEntries( sel1, entry1_low, entry1_high, sel2, entry2_low, entry2_high );
- }
+ 
++#ifdef __APPLE__
++/* CodeWeavers bugs 26470 and 26456: Rosetta 2 doesn't support every LDT entry: setting a 16-bit
++ * one prints "rosetta error: LDT ... not supported" and hangs or aborts (macOS 27 included), while
++ * flat 32-bit ones (base 0, 4 GB, the kind Wine itself uses) work. So, under Rosetta only, each
++ * kind (flat 32-bit, or any other) is probed once, the way ldt_set_entry sets entries: a raw
++ * pthread sets a data segment of that kind (a 16-bit one stands for "other") in the highest slot
++ * Wine hasn't used (the probe runs before the program's entry is set, so no entry of Wine's or the
++ * program's is touched; Rosetta doesn't support LDT_AUTO_ALLOC), reads it back and clears it. If
++ * that doesn't finish within 5 seconds, fails or reads back wrong, entries of that kind are
++ * refused. */
++struct ldt_probe
++{
++    pthread_mutex_t mutex;
++    pthread_cond_t  cond;
++    BOOL            flat;
++    int             done;
++    BOOL            ok;
++};
++
++static void *ldt_probe_thread( void *arg )
++{
++    struct ldt_probe *probe = arg;
++    LDT_ENTRY entry, back, null_entry;
++    BOOL ok = FALSE;
++    int idx = LDT_SIZE - 1;
++
++    memset( &entry, 0, sizeof(entry) );
++    memset( &back, 0, sizeof(back) );
++    memset( &null_entry, 0, sizeof(null_entry) );
++    entry.LimitLow = 0xffff;
++    entry.HighWord.Bits.Type = 0x13;  /* data, read/write, accessed */
++    entry.HighWord.Bits.Dpl = 3;
++    entry.HighWord.Bits.Pres = 1;
++    if (probe->flat)  /* base 0, limit 4 GB, 32-bit; else 64 KB, 16-bit */
++    {
++        entry.HighWord.Bits.LimitHi = 0xf;
++        entry.HighWord.Bits.Granularity = 1;
++        entry.HighWord.Bits.Default_Big = 1;
++    }
++    while (idx > 0 && (ldt_bitmap[idx / 32] & (1u << (idx & 31)))) idx--;
++    if (idx > 0 && i386_set_ldt( idx, (union ldt_entry *)&entry, 1 ) >= 0)
++    {
++        ok = i386_get_ldt( idx, (union ldt_entry *)&back, 1 ) >= 0 && !memcmp( &back, &entry, sizeof(entry) );
++        i386_set_ldt( idx, (union ldt_entry *)&null_entry, 1 );
++    }
++    pthread_mutex_lock( &probe->mutex );
++    probe->ok = ok;
++    probe->done = 1;
++    pthread_cond_signal( &probe->cond );
++    pthread_mutex_unlock( &probe->mutex );
++    return NULL;
++}
++
++BOOL ldt_entry_works( LDT_ENTRY entry )
++{
++    static pthread_mutex_t once_mutex = PTHREAD_MUTEX_INITIALIZER;
++    static int result[2] = { -1, -1 };
++    static struct ldt_probe probes[2] =
++    {
++        { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, FALSE },
++        { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, TRUE },
++    };
++    BOOL flat = !ldt_get_base( entry ) && entry.LimitLow == 0xffff && entry.HighWord.Bits.LimitHi == 0xf &&
++                entry.HighWord.Bits.Granularity && entry.HighWord.Bits.Default_Big;
++    struct ldt_probe *probe = &probes[flat];
++    struct timespec deadline;
++    pthread_t thread;
++    int *res = &result[flat];
++
++    if (!entry.HighWord.Bits.Pres) return TRUE;  /* clearing an entry */
++
++    pthread_mutex_lock( &once_mutex );
++    if (*res == -1)
++    {
++        if (!is_rosetta2) *res = TRUE;
++        else if (pthread_create( &thread, NULL, ldt_probe_thread, probe )) *res = FALSE;
++        else
++        {
++            pthread_detach( thread );  /* left behind if it hangs */
++            clock_gettime( CLOCK_REALTIME, &deadline );
++            deadline.tv_sec += 5;
++            pthread_mutex_lock( &probe->mutex );
++            while (!probe->done && !pthread_cond_timedwait( &probe->cond, &probe->mutex, &deadline )) ;
++            *res = probe->done && probe->ok;
++            pthread_mutex_unlock( &probe->mutex );
++        }
++        if (!*res) WARN_(seh)( "%s LDT entries don't work under this Rosetta 2, refusing them\n", flat ? "flat 32-bit" : "16-bit and other" );
++        else TRACE_(seh)( "%s LDT entries work\n", flat ? "flat 32-bit" : "16-bit and other" );
++    }
++    pthread_mutex_unlock( &once_mutex );
++    return *res;
++}
++#endif
++
+ /***********************************************************************
+  *           ldt_set_entry
+  */
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index f9289af..6c667e5 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -662,6 +662,9 @@ C_ASSERT( sizeof(struct ldt_bits) == 8 );
+ extern UINT ldt_bitmap[LDT_SIZE / 32];
+ 
+ extern void ldt_set_entry( WORD sel, LDT_ENTRY entry );
++#ifdef __APPLE__
++extern BOOL ldt_entry_works( LDT_ENTRY entry );
++#endif
+ extern WORD ldt_update_entry( WORD sel, LDT_ENTRY entry );
+ extern NTSTATUS ldt_get_entry( WORD sel, CLIENT_ID client_id, LDT_ENTRY *entry );
+ 
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 0433ec3..1b10239 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -4304,6 +4304,17 @@ NTSTATUS WINAPI NtSetLdtEntries( ULONG sel1, ULONG entry1_low, ULONG entry1_high
+ 
+     if (is_win64 && !is_wow64()) return STATUS_NOT_IMPLEMENTED;
+     if (sel1 >> 16 || sel2 >> 16) return STATUS_INVALID_LDT_DESCRIPTOR;
++#ifdef __APPLE__
++    /* CodeWeavers bugs 26470 and 26456: an entry of a kind Rosetta 2 doesn't support (16-bit, or
++     * not flat) hangs or aborts; report it as not implemented instead, before taking
++     * virtual_mutex. Clearing an entry is always allowed. */
++    entry.ul[0] = entry1_low;
++    entry.ul[1] = entry1_high;
++    if (sel1 && !ldt_entry_works( entry.entry )) return STATUS_NOT_IMPLEMENTED;
++    entry.ul[0] = entry2_low;
++    entry.ul[1] = entry2_high;
++    if (sel2 && !ldt_entry_works( entry.entry )) return STATUS_NOT_IMPLEMENTED;
++#endif
+ 
+     server_enter_uninterrupted_section( &virtual_mutex, &sigset );
+     if (sel1)
 diff --git a/programs/services/services.c b/programs/services/services.c
 index 127332c..fbd1aed 100644
 --- a/programs/services/services.c
