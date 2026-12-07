@@ -1,0 +1,64 @@
+Subject: winegstreamer: Don't offer NV12 output from the Media Foundation video decoders on macOS.
+
+From CodeWeavers' open-source Wine 26.3 (CodeWeavers bug 26265, LGPL 2.1 or later). On macOS,
+video decoded to NV12 by the Media Foundation video decoders (H.264 and the others built on
+video_decoder.c) shows wrong colours or stays black, so in-game videos and cutscenes were broken.
+transform_GetOutputAvailableType no longer lists NV12 when Wine runs on macOS
+(wine_get_host_version gives "Darwin"), so programs pick the next format. A program that sets
+NV12 itself still gets it.
+
+Change from the version in CodeWeavers' open-source Wine: NV12 is left out of the list, so the other formats keep
+consecutive indexes (the original returned the next format at NV12's index, so that one
+was listed twice). Only a program playing video through Media Foundation can show it: no automated
+test.
+---
+diff --git a/dlls/winegstreamer/video_decoder.c b/dlls/winegstreamer/video_decoder.c
+index 00babc9..c672aed 100644
+--- a/dlls/winegstreamer/video_decoder.c
++++ b/dlls/winegstreamer/video_decoder.c
+@@ -581,10 +581,21 @@ static HRESULT WINAPI transform_GetInputAvailableType(IMFTransform *iface, DWORD
+     return MFCreateVideoMediaTypeFromSubtype(decoder->input_types[index], (IMFVideoMediaType **)type);
+ }
+ 
++extern void CDECL wine_get_host_version( const char **sysname, const char **release );
++
++static BOOL is_macos(void)
++{
++    const char *sysname;
++
++    wine_get_host_version( &sysname, NULL );
++    return !strcmp( sysname, "Darwin" );
++}
++
+ static HRESULT WINAPI transform_GetOutputAvailableType(IMFTransform *iface, DWORD id,
+         DWORD index, IMFMediaType **type)
+ {
+     struct video_decoder *decoder = impl_from_IMFTransform(iface);
++    UINT32 i;
+ 
+     TRACE("iface %p, id %#lx, index %#lx, type %p.\n", iface, id, index, type);
+ 
+@@ -593,6 +604,23 @@ static HRESULT WINAPI transform_GetOutputAvailableType(IMFTransform *iface, DWOR
+         return MF_E_TRANSFORM_TYPE_NOT_SET;
+     if (index >= decoder->output_type_count)
+         return MF_E_NO_MORE_TYPES;
++
++    /* CodeWeavers bug 26265: on macOS, NV12 output gives wrong colours or black video, so the
++     * decoder doesn't offer it there, and programs pick another format. */
++    if (is_macos())
++    {
++        for (i = 0; i < decoder->output_type_count; i++)
++        {
++            if (IsEqualGUID(decoder->output_types[i], &MFVideoFormat_NV12))
++            {
++                if (!index) WARN("Skipping NV12 output format\n");
++                continue;
++            }
++            if (!index--) return create_output_media_type(decoder, decoder->output_types[i], NULL, type);
++        }
++        return MF_E_NO_MORE_TYPES;
++    }
++
+     return create_output_media_type(decoder, decoder->output_types[index], NULL, type);
+ }
+ 
