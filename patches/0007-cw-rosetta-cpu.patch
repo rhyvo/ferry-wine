@@ -18,7 +18,7 @@ Wine 26.3 (LGPL 2.1 or later):
   anti-debug checks in some games and DRM expect.
 
 Whether Rosetta is in use (sysctl.proc_translated) and the macOS version are read once at start,
-as neither call is signal-safe. Tested by tests/cpu.sh with tests/programs/cpucheck.c.
+as neither call is signal-safe. Tested by tests/cw-fixes.sh with tests/programs/cpucheck.c.
 ---
 diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
 index adfab3b..dec7349 100644

@@ -9,7 +9,8 @@ From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
   wow64's NtSetLdtEntries now returns STATUS_NOT_IMPLEMENTED with a WARN instead.
 
 Changes from the version in CodeWeavers' open-source Wine: the Rosetta check is done once, and the message is a WARN.
-No automated test (a service that starts slowly, or a program setting LDT entries, shows it).
+The LDT part is tested by tests/cw-fixes.sh with tests/programs/wow64switch.c ("ldt"); a service
+that starts slowly shows the other.
 ---
 diff --git a/dlls/wow64/virtual.c b/dlls/wow64/virtual.c
 index 605abe1..8bf3f17 100644

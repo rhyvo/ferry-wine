@@ -11,7 +11,7 @@ makes Rosetta translate them again. Intel Macs skip it.
 Changes from the version in CodeWeavers' open-source Wine: each memory region written is handled separately with its own
 current protection (the original used the first region's allocation protection for the whole range,
 and could make data pages no-access for a moment); execute permission becomes the matching
-non-executable one (read-only, read-write or write-copy). Tested by tests/rosetta.sh with
+non-executable one (read-only, read-write or write-copy). Tested by tests/cw-fixes.sh with
 tests/programs/xprocwrite.c.
 ---
 diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c

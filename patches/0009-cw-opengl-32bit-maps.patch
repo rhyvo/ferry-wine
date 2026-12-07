@@ -9,6 +9,8 @@ buffer into low memory and back on unmap, and fails persistent maps (GL_MAP_PERS
 allocation with mach_vm_remap, so the program writes the driver's memory directly: no copies, and
 persistent maps work. 32-bit D3D8/9 games on wined3d's GL renderer and 32-bit GL games benefit.
 If the remap fails, the map fails with GL_OUT_OF_MEMORY, as in CodeWeavers' open-source Wine.
+Tested by tests/cw-fixes.sh with tests/programs/glmap.c (a 32-bit program maps a 1 MB buffer,
+reads and writes through the map; the trace shows the remap instead of the copy).
 ---
 diff --git a/dlls/opengl32/unix_wgl.c b/dlls/opengl32/unix_wgl.c
 index 142eefb..7b52eff 100644

@@ -7,7 +7,7 @@ crash or hang at random. When the CPU brand string says "VirtualApple" (Rosetta)
 use a far call followed by a jump, and the return to 32-bit code uses lretq. Intel Macs keep ljmp.
 
 Change from the version in CodeWeavers' open-source Wine: the flag is read %rip-relative.
-Tested by tests/cpu.sh with tests/programs/wow64switch.c (10,000 suspend/resume cycles of
+Tested by tests/cw-fixes.sh with tests/programs/wow64switch.c (10,000 suspend/resume cycles of
 threads making system calls in a 32-bit program).
 ---
 diff --git a/dlls/wow64cpu/cpu.c b/dlls/wow64cpu/cpu.c

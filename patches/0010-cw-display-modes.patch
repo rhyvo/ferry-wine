@@ -4,7 +4,8 @@ From CodeWeavers' open-source Wine 26.3 (CodeWeavers bug 18576, LGPL 2.1 or late
 few of an Apple silicon Mac's display modes "safe" (kDisplayModeSafeFlag), and Wine listed only
 those, so games offered too few resolutions. Under Rosetta 2 (sysctl.proc_translated = 1, which
 for this x86_64 engine means an Apple silicon Mac) a mode now only has to be valid. Intel Macs
-keep the safe-flag check. Tested by tests/cpu.sh with tests/programs/modecount.c.
+keep the safe-flag check. Tested by tests/cw-fixes.sh with tests/programs/modecount.c (more modes
+than the previous engine when the display has valid modes macOS doesn't mark safe).
 ---
 diff --git a/dlls/winemac.drv/display.c b/dlls/winemac.drv/display.c
 index d045ff1..2d0c51f 100644

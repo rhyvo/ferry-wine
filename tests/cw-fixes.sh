@@ -12,24 +12,27 @@
 #     a baseline engine as 6th argument, it must be higher than the baseline's on Apple silicon when
 #     the display has valid modes macOS doesn't mark safe (counted by tests/displaymodes.swift), and
 #     the same otherwise; without one the count is only printed;
+#   - patch 0009: a 32-bit program's GL buffer map is mapped below 4 GB instead of copied, and
+#     reads and writes through it are right (tests/programs/glmap.c, 32-bit; skipped without GL);
 #   - patch 0014: code another process changed with WriteProcessMemory runs in its new form
 #     (tests/programs/xprocwrite.c, 64-bit);
 #   - patch 0019: WINENCPU=2 reports 2 processors, WINE_HEAP_ZERO_MEMORY=1 zeroes heap blocks
 #     (cpucheck.exe knobs).
 # On an Intel Mac everything runs natively and must pass too.
-# Usage: tests/cw-fixes.sh <engine .tar.xz | folder> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> [baseline engine]
+# Usage: tests/cw-fixes.sh <engine .tar.xz | folder> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> [baseline engine]
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o cpucheck.exe tests/programs/cpucheck.c
 #   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o wow64switch.exe tests/programs/wow64switch.c
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o modecount.exe tests/programs/modecount.c
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o xprocwrite.exe tests/programs/xprocwrite.c
+#   <MacPorts>/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o glmap.exe tests/programs/glmap.c -lopengl32 -lgdi32
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
 . "$HERE/lib.sh"
 
-[[ $# -eq 5 || $# -eq 6 ]] || { echo "Usage: $0 <engine> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> [baseline engine]" >&2; exit 2; }
-CPUCHECK=$2 SWITCH=$3 MODECOUNT=$4 XPROC=$5 BASELINE=${6:-}
-for f in "$CPUCHECK" "$SWITCH" "$MODECOUNT" "$XPROC"; do [[ -f "$f" ]] || { echo "No $f" >&2; exit 2; }; done
+[[ $# -eq 6 || $# -eq 7 ]] || { echo "Usage: $0 <engine> <cpucheck.exe> <wow64switch.exe> <modecount.exe> <xprocwrite.exe> <glmap.exe> [baseline engine]" >&2; exit 2; }
+CPUCHECK=$2 SWITCH=$3 MODECOUNT=$4 XPROC=$5 GLMAP=$6 BASELINE=${7:-}
+for f in "$CPUCHECK" "$SWITCH" "$MODECOUNT" "$XPROC" "$GLMAP"; do [[ -f "$f" ]] || { echo "No $f" >&2; exit 2; }; done
 if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
 apple_silicon=$([[ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" == 1 ]] && echo 1 || echo 0)
 
@@ -97,6 +100,15 @@ x=$(sed -n 's/^XPROC_WRITE=//p' <<<"$out")
 if [[ "$x" == 2 ]]; then pass "code changed by another process runs in its new form"
 elif [[ "$x" == 1 ]]; then fail "code changed by another process still ran in its old form"
 else fail "xprocwrite.exe gave no result: $(tail -n 3 <<<"$out" | tr '\n' ' ')"; fi
+
+# 3b. glmap.exe (patch 0009): the map is right, and on macOS remapped rather than copied
+out=$(WINEDEBUG=trace+opengl WINE_TIMEOUT=120 run_wine "$prefix" "$GLMAP" 2>&1 | tr -d '\r') || true
+x=$(sed -n 's/^GLMAP=//p' <<<"$out")
+if [[ "$x" == skip* ]]; then echo "NOTE: 32-bit GL map test skipped: ${x#skip }"
+elif [[ "$x" != ok ]]; then fail "32-bit GL buffer map: ${x:-no result}"
+elif grep -q 'wow64_map_buffer remapped pointer' <<<"$out"; then pass "32-bit GL buffer map is remapped below 4 GB, reads and writes are right"
+elif grep -q 'wow64_map_buffer returning copy buffer' <<<"$out"; then fail "32-bit GL buffer map was copied instead of remapped"
+else pass "32-bit GL buffer map reads and writes are right (the driver's pointer was below 4 GB already)"; fi
 
 # 4. cpucheck.exe knobs (patch 0019)
 out=$(WINE_TIMEOUT=120 run_wine "$prefix" "$CPUCHECK" knobs 2>&1 | tr -d '\r') || true
