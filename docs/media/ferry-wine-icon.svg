@@ -32,18 +32,12 @@
   </g>
   <!-- glass outline, stem and foot -->
   <path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
-  <path d="M498,610 L498,906 L526,906 L526,610 Z" fill="#FFFFFF"/>
-  <path d="M380,952 C380,922 444,900 512,900 C580,900 644,922 644,952 Z" fill="#FFFFFF"/>
+  <path d="M498,610 L498,880 L526,880 L526,610 Z" fill="#FFFFFF"/>
+  <path d="M380,930 C380,890 444,850 512,850 C580,850 644,890 644,930 Z" fill="#FFFFFF"/>
   <!-- highlight on the glass -->
   <path d="M350,276 C351,330 354,380 360,412" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="12" stroke-linecap="round"/>
   <!-- sea at the bottom, like Ferry -->
   <path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z" fill="url(#sea)"/>
   <path d="M0,884 C90,854 170,854 256,876 C342,898 426,898 512,876 C598,854 682,854 768,876 C854,898 940,898 1024,870" fill="none" stroke="#D8F3F8" stroke-width="10" opacity="0.9"/>
-  <!-- the foot, seen through the water -->
-  <clipPath id="water"><path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z"/></clipPath>
-  <g clip-path="url(#water)" opacity="0.55">
-    <path d="M498,610 L498,906 L526,906 L526,610 Z" fill="#FFFFFF"/>
-    <path d="M380,952 C380,922 444,900 512,900 C580,900 644,922 644,952 Z" fill="#FFFFFF"/>
-  </g>
   </g>
 </svg>
