@@ -3,3 +3,4 @@
 0003-ntdll-vulkan-driver-files.patch
 0004-winemac-menu-bar.patch
 0005-msync.patch
+0006-kernel32-tests-condvars-wait-for-threads.patch

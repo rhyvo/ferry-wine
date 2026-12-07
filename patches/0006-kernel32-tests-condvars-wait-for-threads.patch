@@ -1,0 +1,33 @@
+Subject: kernel32/tests: test_condvars_base waits for its threads before returning.
+
+Test-only: it changes Wine's kernel32 conformance test, not the engine.
+
+test_condvars_base runs twice (aligned and unaligned condition variable) and each run
+initializes the same globals again: condvar_seq, the critical section condvar_crit and the SRW
+lock condvar_srwlock. The first run's threads keep using them until condvar_seq reaches 13
+(the consumer still waits on condvar_srwlock with 200 ms timeouts, the producer sleeps 50 ms),
+but the function waited only 100 ms for each thread and returned. On a slow machine those
+threads were still in their SRW steps when the second run reset the lock and the sequence: a
+release on the reset lock logs "RtlReleaseSRWLockShared Lock ... is not owned shared!", "should
+return TRUE on good wake" fails at sync.c:2112-2124, and the main thread can wait forever in
+RtlAcquireSRWLockExclusive. With both waits made instant (0 ms), Wine without MSync fails those
+checks on every run. Now the function waits up to 5 s for each thread, checks that it finished,
+and closes the handles.
+
+diff --git a/dlls/kernel32/tests/sync.c b/dlls/kernel32/tests/sync.c
+index 8623289..47d96ec 100644
+--- a/dlls/kernel32/tests/sync.c
++++ b/dlls/kernel32/tests/sync.c
+@@ -2176,8 +2176,10 @@ static void test_condvars_base(RTL_CONDITION_VARIABLE *cv)
+ 
+     while (condvar_seq < 9)
+         Sleep (5);
+-    WaitForSingleObject(hp, 100);
+-    WaitForSingleObject(hc, 100);
++    ok(!WaitForSingleObject(hp, 5000), "condvar producer thread did not finish\n");
++    ok(!WaitForSingleObject(hc, 5000), "condvar consumer thread did not finish\n");
++    CloseHandle(hp);
++    CloseHandle(hc);
+ }
+ 
+ static LONG srwlock_seq = 0;
