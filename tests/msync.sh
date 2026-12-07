@@ -50,14 +50,10 @@ result=$(tr -d '\r' <"$log" | grep '^SYNCSTRESS' | tail -n 1 || true)
 if [[ $code -eq 0 && "$result" == "SYNCSTRESS OK ops="* ]]; then pass "$result"
 else fail "syncstress exited with $code: ${result:-no result}"; tail -n 30 "$log"; fi
 
-# 3. MSync logged no error or warning (wineserver's "msync: error/warn…", and the programs' err:sync
-#    lines from MSync's own functions). Other err:sync lines (e.g. a critical section waited on for
-#    more than 5 s on a loaded machine) are Wine's and only shown.
-if errs=$(grep -E '^msync: (error|warn)|:err:sync:(msync_|server_register_wait|server_remove_wait|request_shm_from_server|get_shm_slow)' "$log"); then
-    fail "MSync logged: $(head -n 5 <<<"$errs")"
-else pass "no MSync errors or warnings"; fi
-grep ':err:sync:' "$log" | grep -vE ':err:sync:(msync_|server_register_wait|server_remove_wait|request_shm_from_server|get_shm_slow)' |
-    sed 's/^/NOTE: /' | head -n 5 || true
+# 3. Nothing logged an error: wineserver's "msync: error/warn…" or any err:sync line (MSync's own
+#    or Wine's, e.g. a critical section waited on for more than 5 s, which a lost wake-up causes).
+if errs=$(grep -E '^msync: (error|warn)|:err:sync:' "$log"); then fail "errors logged: $(head -n 5 <<<"$errs")"
+else pass "no MSync or sync errors logged"; fi
 
 # 4. Nothing of the prefix is left running: wineserver exits by itself once the last process is gone.
 if ! wait_wineserver "$prefix"; then fail "wineserver didn't exit"; fi
