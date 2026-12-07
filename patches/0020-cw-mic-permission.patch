@@ -1,0 +1,320 @@
+Subject: winecoreaudio, winemac: Ask for microphone permission; keep full-screen games through the dialog.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later; authorization.m and
+coreaudio_cocoa.h keep their copyright header). CodeWeavers' open-source Wine gives this change no
+bug number of its own (the files are from 2020; the catalog lists it with the permission-dialog
+handling that goes with it).
+- winecoreaudio: before a capture stream starts, it checks the microphone permission
+  (AVCaptureDevice) and, if the user hasn't granted or denied it yet, asks for it and waits for the
+  answer. If it is denied or restricted, one winediag error says where to turn it on. Before,
+  nothing asked, and programs recorded silence without saying why.
+- winemac: winecoreaudio posts in-process notifications around the dialog. Meanwhile displays
+  captured for full screen are released (and recaptured afterwards), and losing focus to the
+  dialog is ignored, so a full-screen game doesn't take itself for switched away from.
+
+Changes from the version in CodeWeavers' open-source Wine: macOS 14 is the floor, so AVFoundation is always there (no
+configure check, no fallback for macOS before 10.14; the frameworks are linked in Makefile.in);
+a permission already denied is reported too (the original reported only a refusal just
+given); in 11.23's winemac, ignoring the focus loss means not moving the foreground to the desktop
+in applicationDidResignActive and not sending the window's lost-focus in windowDidResignKey.
+macOS asks on behalf of the app that started Wine, which needs NSMicrophoneUsageDescription in its
+Info.plist. No automated test: the dialog needs a person.
+---
+diff --git a/dlls/winecoreaudio.drv/Makefile.in b/dlls/winecoreaudio.drv/Makefile.in
+index e8ee5ed..7304a6b 100644
+--- a/dlls/winecoreaudio.drv/Makefile.in
++++ b/dlls/winecoreaudio.drv/Makefile.in
+@@ -1,6 +1,7 @@
+ UNIXLIB   = winecoreaudio.so
+-UNIX_LIBS = $(COREAUDIO_LIBS)
++UNIX_LIBS = $(COREAUDIO_LIBS) -framework Foundation -framework AVFoundation
+ 
+ SOURCES = \
++	authorization.m \
+ 	coreaudio.c \
+ 	coremidi.c
+diff --git a/dlls/winecoreaudio.drv/authorization.m b/dlls/winecoreaudio.drv/authorization.m
+new file mode 100644
+index 0000000..193313d
+--- /dev/null
++++ b/dlls/winecoreaudio.drv/authorization.m
+@@ -0,0 +1,83 @@
++/*
++ * CoreAudio audio capture authorization functions
++ *
++ * Copyright 2020 Brendan Shanks for CodeWeavers
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#import <AVFoundation/AVFoundation.h>
++
++#include "coreaudio_cocoa.h"
++
++/* winemac.drv releases captured displays and ignores the focus change while the dialog shows. */
++static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
++static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
++
++/***********************************************************************
++ *              CoreAudio_get_capture_authorization_status
++ *
++ * Returns the authorization status for audio capture as an
++ * AVAuthorizationStatus enum value.
++ */
++int CoreAudio_get_capture_authorization_status(void)
++{
++    int ret;
++    NSAutoreleasePool* pool = [[NSAutoreleasePool alloc] init];
++
++    ret = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
++
++    [pool release];
++    return ret;
++}
++
++/***********************************************************************
++ *              CoreAudio_request_capture_authorization
++ *
++ * Requests audio capture/microphone permissions from the user, and posts
++ * in-process NSNotifications before/after the request.
++ *
++ * Returns: 1 if access was granted
++ *          0 if access was denied
++ */
++int CoreAudio_request_capture_authorization(void)
++{
++    __block int ret = 0;
++    dispatch_semaphore_t semaphore;
++    NSAutoreleasePool* pool = [[NSAutoreleasePool alloc] init];
++
++    [[NSNotificationCenter defaultCenter] postNotificationName:WineWillShowPermissionDialogNotification
++                                                        object:nil];
++    semaphore = dispatch_semaphore_create(0);
++    [AVCaptureDevice requestAccessForMediaType:AVMediaTypeAudio
++                             completionHandler:^(BOOL granted){
++        ret = granted ? 1 : 0;
++        dispatch_semaphore_signal(semaphore);
++    }];
++
++    dispatch_semaphore_wait(semaphore, DISPATCH_TIME_FOREVER);
++    dispatch_release(semaphore);
++    [[NSNotificationCenter defaultCenter] postNotificationName:WineDidShowPermissionDialogNotification
++                                                        object:nil];
++
++    [pool release];
++    return ret;
++}
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index 163faff..478e930 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -69,12 +69,14 @@
+ #include "wine/unixlib.h"
+ 
+ #include "unixlib.h"
++#include "coreaudio_cocoa.h"
+ 
+ #if !defined(MAC_OS_VERSION_12_0) || MAC_OS_X_VERSION_MAX_ALLOWED < MAC_OS_VERSION_12_0
+ #define kAudioObjectPropertyElementMain kAudioObjectPropertyElementMaster
+ #endif
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(coreaudio);
++WINE_DECLARE_DEBUG_CHANNEL(winediag);
+ 
+ struct coreaudio_stream
+ {
+@@ -1314,6 +1316,21 @@ static NTSTATUS unix_create_stream(void *args)
+         goto end;
+     }
+ 
++    if (stream->flow == eCapture) {
++        /* From CodeWeavers' open-source Wine: check the microphone permission, and ask for it
++         * if the user hasn't granted or denied it yet; say so clearly if it was denied (the
++         * stream then records silence). */
++        int authstatus = CoreAudio_get_capture_authorization_status();
++        TRACE("Audio capture authorization status: %d\n", authstatus);
++
++        if (authstatus == NOT_DETERMINED)
++            authstatus = CoreAudio_request_capture_authorization() ? AUTHORIZED : DENIED;
++
++        if (authstatus == DENIED || authstatus == RESTRICTED)
++            ERR_(winediag)("Microphone permission was denied. It can be turned on in System Settings, "
++                           "Privacy & Security, Microphone.\n");
++    }
++
+     sc = AudioUnitInitialize(stream->unit);
+     if(sc != noErr){
+         WARN("Couldn't initialize: %x\n", (int)sc);
+diff --git a/dlls/winecoreaudio.drv/coreaudio_cocoa.h b/dlls/winecoreaudio.drv/coreaudio_cocoa.h
+new file mode 100644
+index 0000000..b665810
+--- /dev/null
++++ b/dlls/winecoreaudio.drv/coreaudio_cocoa.h
+@@ -0,0 +1,35 @@
++/*
++ * CoreAudio Cocoa interface declarations
++ *
++ * Copyright 2020 Brendan Shanks for CodeWeavers
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_COREAUDIO_COCOA_H
++#define __WINE_COREAUDIO_COCOA_H
++
++/* Must match the values of the AVAuthorizationStatus enum. */
++enum {
++    NOT_DETERMINED = 0,
++    RESTRICTED     = 1,
++    DENIED         = 2,
++    AUTHORIZED     = 3
++};
++
++extern int CoreAudio_get_capture_authorization_status(void);
++extern int CoreAudio_request_capture_authorization(void);
++
++#endif /* __WINE_COREAUDIO_COCOA_H */
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index 1b0cdf0..5faf558 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -76,6 +76,8 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     NSMutableDictionary* originalDisplayModes;
+     NSMutableDictionary* latentDisplayModes;
+     BOOL displaysCapturedForFullscreen;
++    BOOL displaysTemporarilyUncapturedForDialog;
++    BOOL temporarilyIgnoreResignEventsForDialog;
+ 
+     NSArray*    cursorFrames;
+     int         cursorFrame;
+@@ -104,6 +106,7 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+ @property (nonatomic) CGEventSourceKeyboardType keyboardType;
+ @property (readonly, copy, nonatomic) NSEvent* lastFlagsChanged;
+ @property (readonly, nonatomic) BOOL areDisplaysCaptured;
++@property (readonly, nonatomic) BOOL temporarilyIgnoreResignEventsForDialog;
+ @property (nonatomic) BOOL updatingWindowsMenu;
+ 
+ @property (readonly) BOOL clippingCursor;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index dd62006..386b4dc 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -40,6 +40,10 @@
+ 
+ // Internal distributed notification to handle cooperative app activation in Sonoma.
+ static NSString* const WineAppWillActivateNotification = @"WineAppWillActivateNotification";
++
++// Posted in-process by winecoreaudio around macOS's microphone permission dialog.
++static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
++static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
+ static NSString* const WineActivatingAppPIDKey = @"ActivatingAppPID";
+ static NSString* const WineActivatingAppPrefixKey = @"ActivatingAppPrefix";
+ static NSString* const WineActivatingAppConfigDirKey = @"ActivatingAppConfigDir";
+@@ -122,6 +126,7 @@ @implementation WineApplicationController
+     @synthesize cursorFrames, cursorTimer, cursor;
+     @synthesize mouseCaptureWindow;
+     @synthesize lastSetCursorPositionTime;
++    @synthesize temporarilyIgnoreResignEventsForDialog;
+ 
+     + (void) initialize
+     {
+@@ -1973,6 +1978,48 @@ - (void) setupObservations
+                     name:(NSString*)kTISNotifyEnabledKeyboardInputSourcesChanged
+                   object:nil];
+ 
++        /* From CodeWeavers' open-source Wine: a system-wide permission dialog (the microphone's)
++         * is about to be shown, which the user must answer. Displays captured for full screen are
++         * released meanwhile, and losing focus to the dialog is ignored, so a full-screen game
++         * doesn't take itself for switched away from and minimise. */
++        [nc addObserverForName:WineWillShowPermissionDialogNotification
++                        object:nil
++                         queue:[NSOperationQueue mainQueue]
++                    usingBlock:^(NSNotification *note){
++            if ([NSApp isActive])
++            {
++                if ([originalDisplayModes count] || displaysCapturedForFullscreen)
++                {
++                    NSNumber* displayID;
++                    for (displayID in originalDisplayModes)
++                    {
++                        CGDisplayModeRef mode = CGDisplayCopyDisplayMode([displayID unsignedIntValue]);
++                        [latentDisplayModes setObject:(id)mode forKey:displayID];
++                        CGDisplayModeRelease(mode);
++                    }
++
++                    CGRestorePermanentDisplayConfiguration();
++                    CGReleaseAllDisplays();
++                    [originalDisplayModes removeAllObjects];
++                    displaysCapturedForFullscreen = FALSE;
++                    displaysTemporarilyUncapturedForDialog = TRUE;
++                }
++                temporarilyIgnoreResignEventsForDialog = TRUE;
++            }
++        }];
++
++        [nc addObserverForName:WineDidShowPermissionDialogNotification
++                        object:nil
++                         queue:[NSOperationQueue mainQueue]
++                    usingBlock:^(NSNotification *note){
++            if (displaysTemporarilyUncapturedForDialog)
++            {
++                [self applicationDidBecomeActive:nil];
++                displaysTemporarilyUncapturedForDialog = FALSE;
++            }
++            temporarilyIgnoreResignEventsForDialog = FALSE;
++        }];
++
+         if ([NSApplication instancesRespondToSelector:@selector(yieldActivationToApplication:)])
+         {
+             /* App activation cooperation, starting in macOS 14 Sonoma. */
+@@ -2284,6 +2331,7 @@ - (void)applicationDidResignActive:(NSNotification *)notification
+ 
+         for (window in [NSApp windows])
+         {
++            if (temporarilyIgnoreResignEventsForDialog) break;  /* a permission dialog, see above */
+             if ([window isKindOfClass:[WineWindow class]] &&
+                 macdrv_get_window_hwnd(window) == foreground)
+             {
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 5641199..e26992d 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2912,6 +2912,8 @@ - (void)windowDidMove:(NSNotification *)notification
+     - (void)windowDidResignKey:(NSNotification *)notification
+     {
+         if (causing_becomeKeyWindow) return;
++        /* a permission dialog took the focus for a moment (CodeWeavers' open-source Wine) */
++        if ([[WineApplicationController sharedController] temporarilyIgnoreResignEventsForDialog]) return;
+ 
+         macdrv_window_lost_focus(hwnd);
+     }

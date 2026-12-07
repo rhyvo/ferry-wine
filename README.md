@@ -51,6 +51,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0017-cw-epic-startup.patch` | Epic Games Launcher: it starts on the default desktop (`winsta0\Default`), Chromium's tray window isn't sent session-end messages when the Mac app quits, and a hidden window's zero-size swapchain becomes 1 x 1. From CodeWeavers' open-source Wine (CodeWeavers bugs 24938, 26261, 23854). |
 | `0018-cw-rosetta-service-ldt.patch` | services.exe waits 40 s instead of 10 s for a service to start (slow under Rosetta 2), and under Rosetta 2 a 32-bit program setting LDT entries gets "not implemented" instead of hanging. From CodeWeavers' open-source Wine (CodeWeavers bugs 20218, 26470, 26456). |
 | `0019-cw-heap-cpu-knobs.patch` | Per-game knobs: `WINE_HEAP_ZERO_MEMORY=1` makes the process heap zero every allocation (games that read uninitialised memory), `WINENCPU=<n>` reports at most n processors (old games that crash with many cores). Unset, nothing changes. From CodeWeavers' open-source Wine (CodeWeavers bugs 23394, 23427, 24711). |
+| `0020-cw-mic-permission.patch` | Before recording starts, Wine asks for macOS's microphone permission if it hasn't been given or refused yet, and says clearly when it was refused; a full-screen game keeps its displays and focus through the dialog. The app that starts Wine needs `NSMicrophoneUsageDescription` in its Info.plist. From CodeWeavers' open-source Wine. |
 
 ## Releases
 
