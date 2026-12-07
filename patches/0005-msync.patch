@@ -33,7 +33,8 @@ reply has a shm_idx field (msync sends an index instead of an fd). Ferry's chang
 - NtReleaseSemaphore's limit check can't overflow;
 - message buffers are on the stack, not per-thread statics a signal handler could overwrite, and
   the page table lock is taken with signals blocked (a suspended or killed thread can't hold it);
-- a thread waiting for wineserver to register its wait yields after a short spin;
+- a thread waiting for wineserver to register its wait sleeps after a short spin, and wineserver
+  wakes it when the registration is done;
 - the shared memory page tables are never reallocated (they were read without a lock while
   another thread could grow them), and the shm request's reply port is freed.
 Details: docs/msync.md.
@@ -72,10 +73,10 @@ index 6a2cd5f..b3415ff 100644
      init_files();
 diff --git a/dlls/ntdll/unix/msync.c b/dlls/ntdll/unix/msync.c
 new file mode 100644
-index 0000000..99acbfd
+index 0000000..47a9517
 --- /dev/null
 +++ b/dlls/ntdll/unix/msync.c
-@@ -0,0 +1,1163 @@
+@@ -0,0 +1,1164 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -464,9 +465,10 @@ index 0000000..99acbfd
 +            server_remove_wait( msgh_id, objs, objs_shm, alert_obj, alert_obj_shm, count );
 +            return STATUS_PENDING;
 +        }
-+        /* wineserver's message thread must run for this to end: on a machine with few cores
-+         * and many waiting threads, don't keep it off the CPU */
-+        if (spins >= 256) sched_yield();
++        /* wineserver's message thread must run for this to end: after a short spin, sleep
++         * instead of taking the CPU from it (it wakes us when the registration is done; the
++         * timeout keeps the contention check above running) */
++        if (spins >= 64) ulock_wait( UL_COMPARE_AND_WAIT_SHARED | ULF_NO_ERRNO, addr, 2, 1000000 );
 +    }
 +
 +    do
@@ -1661,10 +1663,10 @@ index 46419a0..19127ce 100644
      set_current_time();
 diff --git a/server/msync.c b/server/msync.c
 new file mode 100644
-index 0000000..d3d372f
+index 0000000..e7da743
 --- /dev/null
 +++ b/server/msync.c
-@@ -0,0 +1,1026 @@
+@@ -0,0 +1,1027 @@
 +/*
 + * mach semaphore-based synchronization objects
 + *
@@ -2199,6 +2201,7 @@ index 0000000..d3d372f
 +            {
 +                /* The client can stop spinning and safely start waiting now */
 +                __atomic_store_n( shm_tid_map + tid, 1, __ATOMIC_RELEASE );
++                __ulock_wake( UL_COMPARE_AND_WAIT_SHARED, (void *)(shm_tid_map + tid), 0 );
 +            }
 +        }
 +    }

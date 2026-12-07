@@ -93,9 +93,10 @@ Found while reading it and testing it with `tests/msync.sh` and `tests/conforman
   buffers: it only runs with signals blocked or at start-up). The page table lock is taken with signals
   blocked, like Wine's `fd_cache_mutex`, so a thread suspended or killed while holding it can't
   block the rest of the process.
-- A thread waiting for wineserver to take its registration spins, and now yields the CPU after a
-  short while, so on a machine with few cores many waiting threads can't keep wineserver's message
-  thread from running.
+- A thread waiting for wineserver to take its registration spins only briefly, then sleeps until
+  wineserver wakes it (or 1 ms passes), so on a machine with few cores many waiting threads can't
+  starve wineserver's message thread or a thread holding a lock (a 5 s loader-lock wait was seen
+  in CI's 16x8 stress with the old spin-and-yield).
 - The shared memory page tables (in wineserver and in each program) are allocated once instead of
   grown with `realloc`, which another thread could be reading without a lock; the reply port of
   each shared memory request is freed; an index past 28 bits (the message format's limit) fails
