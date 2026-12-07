@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
+    <clipPath id="round"><rect width="1024" height="1024" rx="228"/></clipPath>
     <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0" stop-color="#1F2A5C"/><stop offset="0.6" stop-color="#1A6482"/><stop offset="1" stop-color="#176E8C"/>
     </linearGradient>
@@ -15,10 +16,8 @@
     <clipPath id="bowl"><path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236 Z"/></clipPath>
     <filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0B1A33" flood-opacity="0.45"/></filter>
   </defs>
+  <g clip-path="url(#round)">
   <rect width="1024" height="1024" fill="url(#bg)"/>
-  <!-- sea at the bottom, like Ferry -->
-  <path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z" fill="url(#sea)"/>
-  <path d="M0,884 C90,854 170,854 256,876 C342,898 426,898 512,876 C598,854 682,854 768,876 C854,898 940,898 1024,870" fill="none" stroke="#D8F3F8" stroke-width="10" opacity="0.9"/>
   <g clip-path="url(#bowl)">
     <!-- Windows tiles floating in the glass -->
     <g filter="url(#sh)">
@@ -33,8 +32,18 @@
   </g>
   <!-- glass outline, stem and foot -->
   <path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
-  <path d="M498,610 L498,820 L526,820 L526,610 Z" fill="#FFFFFF"/>
-  <path d="M380,878 C380,846 444,818 512,818 C580,818 644,846 644,878 Z" fill="#FFFFFF"/>
+  <path d="M498,610 L498,906 L526,906 L526,610 Z" fill="#FFFFFF"/>
+  <path d="M380,952 C380,922 444,900 512,900 C580,900 644,922 644,952 Z" fill="#FFFFFF"/>
   <!-- highlight on the glass -->
   <path d="M350,276 C351,330 354,380 360,412" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="12" stroke-linecap="round"/>
+  <!-- sea at the bottom, like Ferry -->
+  <path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z" fill="url(#sea)"/>
+  <path d="M0,884 C90,854 170,854 256,876 C342,898 426,898 512,876 C598,854 682,854 768,876 C854,898 940,898 1024,870" fill="none" stroke="#D8F3F8" stroke-width="10" opacity="0.9"/>
+  <!-- the foot, seen through the water -->
+  <clipPath id="water"><path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z"/></clipPath>
+  <g clip-path="url(#water)" opacity="0.55">
+    <path d="M498,610 L498,906 L526,906 L526,610 Z" fill="#FFFFFF"/>
+    <path d="M380,952 C380,922 444,900 512,900 C580,900 644,922 644,952 Z" fill="#FFFFFF"/>
+  </g>
+  </g>
 </svg>
