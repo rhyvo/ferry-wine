@@ -45,6 +45,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0011-cw-winebus-ps-rumble.patch` | Rumble works for PS4 and PS5 controllers over Bluetooth. From CodeWeavers' open-source Wine (CodeWeavers bug 19629). |
 | `0012-cw-laa-extras.patch` | `HKCU\Software\Wine\AppDefaults\<app.exe>\LargeAddressAware` = DWORD 1 makes that 32-bit program large address aware, like `WINE_LARGE_ADDRESS_AWARE=1` (unchanged), and `GlobalMemoryStatus` reports the memory such a program can use instead of capping it at 2 GB. From CodeWeavers' open-source Wine (CodeWeavers bug 17634). |
 | `0013-cw-mf-nv12.patch` | Media Foundation's video decoders don't offer NV12 output on macOS, where it gave wrong colours or black video, so in-game videos play. From CodeWeavers' open-source Wine (CodeWeavers bug 26265). |
+| `0014-cw-rosetta-retranslate.patch` | Under Rosetta 2, code another process changes with `WriteProcessMemory` (launchers, overlays, mod loaders, trainers) is translated again instead of running its old form. From CodeWeavers' open-source Wine (CodeWeavers bug 18947). |
 
 ## Releases
 
