@@ -1,0 +1,40 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1F2A5C"/><stop offset="0.6" stop-color="#1A6482"/><stop offset="1" stop-color="#176E8C"/>
+    </linearGradient>
+    <linearGradient id="wine" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#45AFCB"/><stop offset="1" stop-color="#16658A"/>
+    </linearGradient>
+    <linearGradient id="sea" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3FA6C4"/><stop offset="1" stop-color="#155F86"/>
+    </linearGradient>
+    <linearGradient id="tile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/><stop offset="1" stop-color="#E6EEF4"/>
+    </linearGradient>
+    <clipPath id="bowl"><path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236 Z"/></clipPath>
+    <filter id="sh" x="-20%" y="-20%" width="140%" height="140%"><feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0B1A33" flood-opacity="0.45"/></filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- sea at the bottom, like Ferry -->
+  <path d="M0,880 C90,850 170,850 256,872 C342,894 426,894 512,872 C598,850 682,850 768,872 C854,894 940,894 1024,866 L1024,1024 L0,1024 Z" fill="url(#sea)"/>
+  <path d="M0,884 C90,854 170,854 256,876 C342,898 426,898 512,876 C598,854 682,854 768,876 C854,898 940,898 1024,870" fill="none" stroke="#D8F3F8" stroke-width="10" opacity="0.9"/>
+  <g clip-path="url(#bowl)">
+    <!-- Windows tiles floating in the glass -->
+    <g filter="url(#sh)">
+      <rect x="420" y="282" width="84" height="84" rx="16" fill="url(#tile)"/>
+      <rect x="520" y="282" width="84" height="84" rx="16" fill="url(#tile)"/>
+      <rect x="420" y="382" width="84" height="84" rx="16" fill="url(#tile)"/>
+      <rect x="520" y="382" width="84" height="84" rx="16" fill="url(#tile)"/>
+    </g>
+    <!-- wine: Ferry's sea in the glass -->
+    <path d="M300,446 C360,424 420,424 470,442 C520,460 570,460 620,442 C670,424 710,424 740,436 L740,640 L300,640 Z" fill="url(#wine)"/>
+    <path d="M300,446 C360,424 420,424 470,442 C520,460 570,460 620,442 C670,424 710,424 740,436" fill="none" stroke="#D8F3F8" stroke-width="12"/>
+  </g>
+  <!-- glass outline, stem and foot -->
+  <path d="M318,236 C318,520 404,612 512,612 C620,612 706,520 706,236" fill="none" stroke="#FFFFFF" stroke-width="26" stroke-linecap="round"/>
+  <path d="M498,610 L498,820 L526,820 L526,610 Z" fill="#FFFFFF"/>
+  <path d="M380,878 C380,846 444,818 512,818 C580,818 644,846 644,878 Z" fill="#FFFFFF"/>
+  <!-- highlight on the glass -->
+  <path d="M350,276 C351,330 354,380 360,412" fill="none" stroke="#FFFFFF" stroke-opacity="0.35" stroke-width="12" stroke-linecap="round"/>
+</svg>

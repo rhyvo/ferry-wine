@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="docs/media/ferry-icon.png" width="80" height="80" alt="Ferry">
+<img src="docs/media/ferry-wine-icon.png" width="96" height="96" alt="Ferry's Wine Engine">
 
 # Ferry's Wine Engine
 
-[![Release](https://img.shields.io/github/v/release/rhyvo/ferry-wine?include_prereleases&style=for-the-badge&label=release&color=orange)](https://github.com/rhyvo/ferry-wine/releases)
+[![Release](https://img.shields.io/github/v/release/rhyvo/ferry-wine?include_prereleases&style=for-the-badge&label=release&color=1D7F9E)](https://github.com/rhyvo/ferry-wine/releases)
 [![Release build](https://img.shields.io/github/actions/workflow/status/rhyvo/ferry-wine/build.yml?event=push&style=for-the-badge&label=release%20build)](https://github.com/rhyvo/ferry-wine/actions/workflows/build.yml)
 [![License: LGPL-2.1](https://img.shields.io/badge/License-LGPL--2.1-blue?style=for-the-badge)](COPYING.LIB)
 [![Made for Ferry](https://img.shields.io/badge/Made%20for-Ferry-2E86DE?style=for-the-badge)](https://github.com/rhyvo/Ferry)
