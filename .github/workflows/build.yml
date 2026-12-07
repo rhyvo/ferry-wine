@@ -167,6 +167,10 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress32.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/leakcheck.exe" tests/programs/leakcheck.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/cpucheck.exe" tests/programs/cpucheck.c
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/wow64switch.exe" tests/programs/wow64switch.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/modecount.exe" tests/programs/modecount.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/xprocwrite.exe" tests/programs/xprocwrite.c
 
       # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
       - name: Smoke test (without MacPorts on the machine)
@@ -176,6 +180,11 @@ jobs:
 
       - name: 4 GB switch test (WINE_LARGE_ADDRESS_AWARE)
         run: tests/laa.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/laa.exe"
+
+      # The fixes from CodeWeavers' open-source Wine a program can show (patches 0007-0019). Most are
+      # for Rosetta 2; on this Intel runner they run natively and must pass too.
+      - name: CodeWeavers' open-source Wine fixes test
+        run: tests/cw-fixes.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/cpucheck.exe" "$RUNNER_TEMP/wow64switch.exe" "$RUNNER_TEMP/modecount.exe" "$RUNNER_TEMP/xprocwrite.exe"
 
       # Wine's own sync and message-wait tests give the same results with MSync as without it.
       - name: Conformance tests with and without MSync

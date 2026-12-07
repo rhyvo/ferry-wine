@@ -57,7 +57,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 
 ## Releases
 
-Each release is named for its Wine Staging base plus a Ferry revision, e.g. `11.23-ferry1`. Pushing a tag like that builds the engine, runs `tests/smoke.sh`, `tests/laa.sh`, `tests/conformance.sh`, `tests/msync.sh` and `tests/msync-leak.sh`, and publishes `ferry-wine-<tag>-macos-x64.tar.xz` as a **pre-release**. Ferry ignores pre-releases; a build becomes a normal release only after it passes the engine checklist on a Mac.
+Each release is named for its Wine Staging base plus a Ferry revision, e.g. `11.23-ferry1`. Pushing a tag like that builds the engine, runs `tests/smoke.sh`, `tests/laa.sh`, `tests/cw-fixes.sh`, `tests/conformance.sh`, `tests/msync.sh` and `tests/msync-leak.sh`, and publishes `ferry-wine-<tag>-macos-x64.tar.xz` as a **pre-release**. Ferry ignores pre-releases; a build becomes a normal release only after it passes the engine checklist on a Mac.
 
 New Wine Staging releases are picked up automatically. Once a day `follow-staging.yml` looks at Gcenx's macports-wine; when its `wine-staging` is newer than `VERSION` (release candidates are skipped), it bumps `VERSION` and `MACPORTS_WINE_COMMIT`, checks that Wine Staging, `build/upstream-patches/` and `patches/series` still apply, and pushes the tag `<version>-ferry1`, which builds a pre-release like any other. If a patch no longer applies, or Gcenx's recipe changed its configure options or patch files (which `build/common.sh` and `build/upstream-patches/` copy by hand), it opens an issue instead and nothing is tagged.
 
@@ -117,6 +117,11 @@ tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/vkc
 tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/menutest.exe tests/programs/menutest.c
 tests/menubar.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/menutest.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/cpucheck.exe tests/programs/cpucheck.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/wow64switch.exe tests/programs/wow64switch.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/modecount.exe tests/programs/modecount.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/xprocwrite.exe tests/programs/xprocwrite.c
+tests/cw-fixes.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/cpucheck.exe /tmp/wow64switch.exe /tmp/modecount.exe /tmp/xprocwrite.exe [previous release's archive]
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/syncstress.exe tests/programs/syncstress.c
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/syncstress32.exe tests/programs/syncstress.c
 tests/msync.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/syncstress.exe /tmp/syncstress32.exe
