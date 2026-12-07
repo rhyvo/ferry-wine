@@ -105,7 +105,7 @@ for arch in x86_64 i386; do
         fi
         if [[ "$a $b" != "0 0" ]]; then failure_lines "$a_log" unset; failure_lines "$b_log" msync; fi
         for r in "$a:$a_log" "$b:$b_log"; do   # a crash: the end of its output
-            [[ ${r%%:*} == crash ]] && { echo "    end of ${r#*:}:"; tail -n 15 "${r#*:}" | sed 's/^/      /'; }
+            [[ ${r%%:*} == crash || ${r%%:*} == timeout ]] && { echo "    end of ${r#*:}:"; tail -n 15 "${r#*:}" | sed 's/^/      /'; }
         done
     done
 done
