@@ -4,8 +4,9 @@
 # that entry's switches appended; everything else keeps its command line.
 # Usage: tests/launchers.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <proclist.exe>
 # proclist.exe is tests/programs/proclist.c (64-bit). The test copies it under each image name into
-# each folder and starts it there through cmd /c (so through CreateProcess, as a launcher starts its
-# browser; `wine x.exe` starts x.exe without it); it prints its own command line as it got it.
+# each folder and starts it there through cmd /c, so through CreateProcess as a launcher starts its
+# browser (`wine x.exe` starts a console program like proclist.exe without it). It prints its own
+# command line as it got it.
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o proclist.exe tests/programs/proclist.c -lntdll
 set -euo pipefail
 

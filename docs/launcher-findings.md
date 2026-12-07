@@ -63,6 +63,13 @@ None of the launchers tested drew its sign-in through WebView2: the EA app, Ubis
 
 - Installer: `Rockstar-Games-Launcher.exe`. Even with its `/silent` switch it opened its "Language select" page and waited; its next pages ask the user to accept Rockstar's licence agreement. Accepting an agreement is beyond what these tests may do on the owner's behalf, so it wasn't installed. No table entry. To test it, the owner would click through the installer once in a throwaway prefix.
 
+## Checked with the rule built in
+
+After the table was built into the engine (local build of the commit that adds it), each launcher in it was started the way a user starts it, in the same throwaway prefix, with `WINEDEBUG=warn+process`:
+
+- EA app, from `EALauncher.exe`: `launcher CEF rule applied to L"EADesktop.exe" (FERRY_LAUNCHER_CEF=L"on")`; `EADesktop.exe`'s command line ends in `--in-process-gpu --disable-gpu-compositing`; the sign-in page drew (`dark=0% colours=347`).
+- Battle.net, from `Battle.net Launcher.exe`: `launcher CEF rule applied to L"Battle.net.exe"`; its children (`--type=…`) were left alone; the login page drew (`dark=0% colours=357`). The agent ran without a crash.
+
 ## What the rule does
 
 Patch 0002's table, in `CreateProcessInternalW`: when a program in the table (exe name, and its folder, in the path or the command line) is started without `--type=`, the table's switches it lacks are appended. `FERRY_LAUNCHER_CEF=off` turns off every entry but Steam's; Steam keeps `FERRY_STEAM_CEF`. A program not in the table, such as a game that ships `libcef.dll`, keeps its command line. `tests/launchers.sh` checks all of this.
