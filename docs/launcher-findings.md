@@ -73,6 +73,11 @@ After the table was built into the engine (local build of the commit that adds i
 - EA app, from `EALauncher.exe`: `launcher CEF rule applied to L"EADesktop.exe" (FERRY_LAUNCHER_CEF=L"on")`; `EADesktop.exe`'s command line ends in `--in-process-gpu --disable-gpu-compositing`; the sign-in page drew (`dark=0% colours=347`).
 - Battle.net, from `Battle.net Launcher.exe`: `launcher CEF rule applied to L"Battle.net.exe"`; its children (`--type=…`) were left alone; the login page drew (`dark=0% colours=357`). The agent ran without a crash.
 
+Started straight from `wine`, as a Ferry library entry would be (build with the start-up path added), in fresh throwaway prefixes:
+
+- `wine "C:\…\EA Desktop\EADesktop.exe"`: 64-bit, so Wine's loader mapped it itself; it was the prefix's first process (no `start.exe`, no `CreateProcess`). The rule fired from kernelbase's start-up (`launcher CEF rule applied to L"EADesktop.exe"`), its command line ends in `--in-process-gpu --disable-gpu-compositing`, no GPU process ran, and the sign-in page drew (`dark=0% colours=347`).
+- `wine "C:\…\Battle.net\Battle.net.exe"`: this exe is 32-bit, so Wine went through `start.exe /exec` and `CreateProcess`; the rule fired there, and the login page drew (`dark=0% colours=357`).
+
 ## What the rule does
 
 Patch 0002's table: when a program in the table (exe name, and its folder, in the path or the command line) is started without `--type=`, the table's switches it lacks are appended. `CreateProcessInternalW` does it when a launcher starts its browser process. When Wine starts the exe itself (`wine Battle.net.exe`, as Ferry does for a library entry), Wine's loader maps a same-arch exe without `CreateProcess` (`dlls/ntdll/unix/env.c`), so kernelbase's start-up (`init_startup_info`) adds them before the program reads its command line. `FERRY_LAUNCHER_CEF=off` turns off every entry but Steam's; Steam keeps `FERRY_STEAM_CEF`. A program not in the table, such as a game that ships `libcef.dll`, keeps its command line. `tests/launchers.sh` checks all of this.
