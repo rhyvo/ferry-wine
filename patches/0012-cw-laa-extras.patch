@@ -1,0 +1,166 @@
+Subject: ntdll, kernel32: Large address aware per program from the registry; GlobalMemoryStatus agrees.
+
+From CodeWeavers' open-source Wine 26.3 (CodeWeavers bug 17634, LGPL 2.1 or later), on top of
+patch 0001, whose WINE_LARGE_ADDRESS_AWARE=1 works exactly as before:
+- HKCU\Software\Wine\AppDefaults\<app.exe>\LargeAddressAware, a DWORD other than 0 (or the string
+  "1"), makes that 32-bit program large address aware too, so it can use up to 4 GB. It is read
+  only for 32-bit programs that aren't large address aware already.
+- GlobalMemoryStatus no longer caps the values at 2 GB for a program made large address aware by
+  either switch (it checked only the flag in the program's header), so the program sees the
+  memory it can actually use.
+
+Changes from the version in CodeWeavers' open-source Wine: the program's name comes from the image path ntdll is loading
+(in 11.23 the address space is set up before main_wargv exists, so virtual_alloc_first_teb gets
+the path), the key is opened for reading only, and the value's type is checked.
+Tested by tests/laa.sh with tests/programs/laa.c.
+---
+diff --git a/dlls/kernel32/heap.c b/dlls/kernel32/heap.c
+index 834f4d0..4cee8cf 100644
+--- a/dlls/kernel32/heap.c
++++ b/dlls/kernel32/heap.c
+@@ -410,6 +410,25 @@ SIZE_T WINAPI LocalSize( HLOCAL handle )
+ }
+ 
+ 
++#ifndef _WIN64
++/* Whether ntdll made this process large address aware, also without the flag in its header
++ * (WINE_LARGE_ADDRESS_AWARE=1 or the AppDefaults LargeAddressAware key), so GlobalMemoryStatus
++ * agrees with it. CodeWeavers bug 17634. */
++static BOOL large_address_enabled(void)
++{
++    static int result = -1;
++
++    if (result == -1)
++    {
++        SYSTEM_BASIC_INFORMATION info;
++
++        if (NtQuerySystemInformation( SystemBasicInformation, &info, sizeof(info), NULL )) return FALSE;
++        result = ((ULONG_PTR)info.HighestUserAddress >= 0x80000000);
++    }
++    return result;
++}
++#endif
++
+ /***********************************************************************
+  *           GlobalMemoryStatus   (KERNEL32.@)
+  * Provides information about the status of the memory, so apps can tell
+@@ -463,7 +482,7 @@ VOID WINAPI GlobalMemoryStatus( LPMEMORYSTATUS lpBuffer )
+ 
+     /* values are limited to 2Gb unless the app has the IMAGE_FILE_LARGE_ADDRESS_AWARE flag */
+     /* page file sizes are not limited (Adobe Illustrator 8 depends on this) */
+-    if (!(nt->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE))
++    if (!(nt->FileHeader.Characteristics & IMAGE_FILE_LARGE_ADDRESS_AWARE) && !large_address_enabled())
+     {
+         if (lpBuffer->dwTotalPhys > MAXLONG) lpBuffer->dwTotalPhys = MAXLONG;
+         if (lpBuffer->dwAvailPhys > MAXLONG) lpBuffer->dwAvailPhys = MAXLONG;
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+index 78de98f..73f1848 100644
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -2001,7 +2001,7 @@ static RTL_USER_PROCESS_PARAMETERS *build_initial_params(void)
+         data->filesys_redir = FALSE;
+     }
+ 
+-    virtual_alloc_first_teb();
++    virtual_alloc_first_teb( &nt_name );
+ 
+     main_wargv = build_wargv( get_dos_path( nt_name.Buffer ));
+     cmdline = build_command_line( main_wargv );
+@@ -2108,7 +2108,7 @@ void init_startup_info(void)
+         NtTerminateProcess( GetCurrentProcess(), status );
+     }
+ 
+-    virtual_alloc_first_teb();
++    virtual_alloc_first_teb( &nt_name );
+ 
+     size = (sizeof(*params)
+             + info->imagepath_len + sizeof(WCHAR)
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 81b5471..f9289af 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -318,7 +318,7 @@ extern NTSTATUS virtual_create_builtin_view( void *module, const UNICODE_STRING
+                                              struct pe_image_info *info, void *so_handle );
+ extern NTSTATUS virtual_relocate_module( void *module );
+ extern struct thread_data *virtual_alloc_first_thread_data(void);
+-extern void virtual_alloc_first_teb(void);
++extern void virtual_alloc_first_teb( const UNICODE_STRING *image );
+ extern NTSTATUS virtual_alloc_teb( struct thread_data *data );
+ struct thread_data *virtual_alloc_thread_data(void);
+ extern void virtual_free_thread_data( struct thread_data *data );
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 56e8b37..2b83fc9 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3871,8 +3871,45 @@ static struct thread_data *init_thread_data( void *ptr )
+     return data;
+ }
+ 
++/* HKCU\Software\Wine\AppDefaults\<app.exe>\LargeAddressAware set to a DWORD other than 0 (or the
++ * string "1"): treat that program as large address aware. CodeWeavers bug 17634. */
++static BOOL app_large_address_aware( const UNICODE_STRING *image )
++{
++    static const WCHAR valueW[] = {'L','a','r','g','e','A','d','d','r','e','s','s','A','w','a','r','e'};
++    char buffer[offsetof( KEY_VALUE_PARTIAL_INFORMATION, Data[16] )];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++    UNICODE_STRING nameW, valuenameW = { sizeof(valueW), sizeof(valueW), (WCHAR *)valueW };
++    OBJECT_ATTRIBUTES attr;
++    HANDLE root, app_key = 0;
++    BOOL ret = FALSE;
++    DWORD count;
++    USHORT i;
++
++    if (!image || !image->Length) return FALSE;
++    for (i = image->Length / sizeof(WCHAR); i > 0; i--) if (image->Buffer[i - 1] == '\\') break;
++    nameW.Buffer = image->Buffer + i;
++    nameW.Length = nameW.MaximumLength = image->Length - i * sizeof(WCHAR);
++    if (!nameW.Length || open_hkcu_key( "Software\\Wine\\AppDefaults", &root )) return FALSE;
++
++    /* @@ Wine registry key: HKCU\Software\Wine\AppDefaults\app.exe */
++    InitializeObjectAttributes( &attr, &nameW, OBJ_CASE_INSENSITIVE, root, NULL );
++    NtOpenKey( &app_key, KEY_QUERY_VALUE, &attr );
++    NtClose( root );
++    if (!app_key) return FALSE;
++
++    if (!NtQueryValueKey( app_key, &valuenameW, KeyValuePartialInformation, buffer, sizeof(buffer), &count ))
++    {
++        if (info->Type == REG_DWORD && info->DataLength == sizeof(DWORD))
++            ret = *(DWORD *)info->Data != 0;
++        else if (info->Type == REG_SZ && info->DataLength >= sizeof(WCHAR))
++            ret = ((WCHAR *)info->Data)[0] == '1';
++    }
++    NtClose( app_key );
++    return ret;
++}
++
+ /* enable use of a large address space when allowed by the application */
+-static void set_large_address_space(void)
++static void set_large_address_space( const UNICODE_STRING *image )
+ {
+     /* WINE_LARGE_ADDRESS_AWARE=1: treat a 32-bit main image as large address aware, as Proton does */
+     const char *laa_env = getenv( "WINE_LARGE_ADDRESS_AWARE" );
+@@ -3880,6 +3917,7 @@ static void set_large_address_space(void)
+                                (laa_env && !strcmp( laa_env, "1" ));
+ 
+     if (is_machine_64bit( main_image_info.Machine )) return;
++    if (!large_address_aware) large_address_aware = app_large_address_aware( image );
+ 
+     if (main_image_info.Machine == IMAGE_FILE_MACHINE_I386)
+     {
+@@ -4014,14 +4052,14 @@ struct thread_data *virtual_alloc_first_thread_data(void)
+ /***********************************************************************
+  *           virtual_alloc_first_teb
+  */
+-void virtual_alloc_first_teb(void)
++void virtual_alloc_first_teb( const UNICODE_STRING *image )
+ {
+     void *ptr;
+     unsigned int status;
+     struct file_view *view;
+     struct thread_data *data = get_thread_data();
+ 
+-    set_large_address_space();
++    set_large_address_space( image );
+     set_data_execution_prevention();
+     randomize_address_space();
+ 
