@@ -1,0 +1,99 @@
+Subject: kernelbase, winemac, wined3d: Epic Games Launcher start-up fixes.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
+- CodeWeavers bug 24938: the Epic Games Launcher only works on the default window station's
+  desktop, so EpicGamesLauncher.exe now starts on winsta0\Default whatever its parent asked for
+  (one WARN line, channel process).
+- CodeWeavers bug 26261: Chromium's tray window (Chrome_StatusTrayWindow, used by the Epic Games
+  Launcher and other Chromium-based apps) is no longer sent the session-end messages when the Mac
+  app quits, which Chromium took for the system shutting down.
+- CodeWeavers bug 23854: a launcher whose window is hidden has an empty client rect, and resizing
+  its swapchain to 0 x 0 failed; wined3d now uses 1 for a zero width or height.
+
+Changes from the version in CodeWeavers' open-source Wine: the Epic check uses the command line also when only an
+application name is given, and works on a copy of the caller's STARTUPINFO (with its attribute
+list) instead of changing it and putting it back; the class name check also compares the length.
+Checked with the launcher in Ferry's launcher tests, not here.
+---
+diff --git a/dlls/kernelbase/process.c b/dlls/kernelbase/process.c
+index 8b5d7d1..b6b52dd 100644
+--- a/dlls/kernelbase/process.c
++++ b/dlls/kernelbase/process.c
+@@ -621,6 +621,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
+     HANDLE debug = 0;
+     ULONG nt_flags = 0;
+     NTSTATUS status;
++    STARTUPINFOEXW epic_startup;
+ 
+     /* Process the AppName and/or CmdLine to get module name and path */
+ 
+@@ -649,6 +650,22 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
+         tidy_cmdline = p;
+     }
+ 
++    /* CodeWeavers bug 24938: the Epic Games Launcher only works on the default window station's
++     * desktop, so it starts on winsta0\Default whatever its parent asked for. The caller's
++     * STARTUPINFO is left as it was. */
++    if (wcsstr( tidy_cmdline, L"EpicGamesLauncher.exe" ))
++    {
++        static WCHAR winsta0_defaultW[] = L"winsta0\\Default";
++
++        WARN( "starting EpicGamesLauncher.exe on winsta0\\Default\n" );
++        memset( &epic_startup, 0, sizeof(epic_startup) );
++        epic_startup.StartupInfo = *startup_info;
++        if (flags & EXTENDED_STARTUPINFO_PRESENT)
++            epic_startup.lpAttributeList = ((STARTUPINFOEXW *)startup_info)->lpAttributeList;
++        epic_startup.StartupInfo.lpDesktop = winsta0_defaultW;
++        startup_info = &epic_startup.StartupInfo;
++    }
++
+     /* Warn if unsupported features are used */
+ 
+     if (flags & (IDLE_PRIORITY_CLASS | HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS |
+diff --git a/dlls/wined3d/swapchain.c b/dlls/wined3d/swapchain.c
+index 05982d3..aeda5bf 100644
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -2098,6 +2098,15 @@ HRESULT CDECL wined3d_swapchain_resize_buffers(struct wined3d_swapchain *swapcha
+             height = client_rect.bottom;
+     }
+ 
++    /* CodeWeavers bug 23854: launchers with hidden windows (the Epic Games Launcher) have an empty
++     * client rect, and a zero-size back buffer failed; use 1 instead. */
++    if (!width || !height)
++    {
++        WARN("Zero size %u x %u after the window's client rect; using 1 instead of 0.\n", width, height);
++        if (!width) width = 1;
++        if (!height) height = 1;
++    }
++
+     if (width != desc->backbuffer_width || height != desc->backbuffer_height)
+     {
+         desc->backbuffer_width = width;
+diff --git a/dlls/winemac.drv/dllmain.c b/dlls/winemac.drv/dllmain.c
+index bbd528d..6a3aa17 100644
+--- a/dlls/winemac.drv/dllmain.c
++++ b/dlls/winemac.drv/dllmain.c
+@@ -49,6 +49,22 @@ static BOOL CALLBACK get_process_windows(HWND hwnd, LPARAM lp)
+     struct quit_info *qi = (struct quit_info*)lp;
+     DWORD pid;
+ 
++    /* CodeWeavers bug 26261: Chromium's tray window (the Epic Games Launcher's, among others)
++       isn't sent the session-end messages when the Mac app quits: Chromium treated them as the
++       system shutting down. */
++    {
++        static const WCHAR chrome_statustraywindowW[] = {'C','h','r','o','m','e','_','S','t','a','t','u','s','T','r','a','y','W','i','n','d','o','w',0};
++        WCHAR buffer[ARRAY_SIZE(chrome_statustraywindowW)];
++        UNICODE_STRING name = { .Buffer = buffer, .MaximumLength = sizeof(buffer) };
++
++        if (NtUserGetClassName(hwnd, FALSE, &name) == ARRAY_SIZE(chrome_statustraywindowW) - 1 &&
++            !memcmp(chrome_statustraywindowW, buffer, sizeof(chrome_statustraywindowW)))
++        {
++            WARN("not sending session end messages to Chrome_StatusTrayWindow %p\n", hwnd);
++            return TRUE;
++        }
++    }
++
+     NtUserGetWindowThread(hwnd, &pid);
+     if (pid == GetCurrentProcessId())
+     {
