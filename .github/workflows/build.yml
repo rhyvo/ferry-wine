@@ -173,6 +173,7 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/xprocwrite.exe" tests/programs/xprocwrite.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/glmap.exe" tests/programs/glmap.c -lopengl32 -lgdi32
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/aclcheck.exe" tests/programs/aclcheck.c -ladvapi32
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/proclist.exe" tests/programs/proclist.c -lntdll
 
       # MacPorts (and the GStreamer.framework inside it) is hidden, so the test proves the archive is self-contained.
       - name: Smoke test (without MacPorts on the machine)
@@ -187,6 +188,10 @@ jobs:
       # for Rosetta 2; on this Intel runner they run natively and must pass too.
       - name: CodeWeavers' open-source Wine fixes test
         run: tests/cw-fixes.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/cpucheck.exe" "$RUNNER_TEMP/wow64switch.exe" "$RUNNER_TEMP/modecount.exe" "$RUNNER_TEMP/xprocwrite.exe" "$RUNNER_TEMP/glmap.exe" "$RUNNER_TEMP/aclcheck.exe"
+
+      # Patch 0002's launcher table: which programs get which switches, and which keep their command line.
+      - name: Launcher rule test
+        run: tests/launchers.sh "out/ferry-wine-$TAG-macos-x64.tar.xz" "$RUNNER_TEMP/proclist.exe"
 
       # Wine's own sync and message-wait tests give the same results with MSync as without it.
       - name: Conformance tests with and without MSync

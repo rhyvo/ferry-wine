@@ -83,6 +83,7 @@ Set these on the command that starts the program.
 | `WINENCPU=<n>` | Reports at most n processors, for old games that crash with many cores. |
 | `WINE_HEAP_ZERO_MEMORY=1` | Zeroes every heap allocation, for games that read memory they never set. |
 | `FERRY_STEAM_CEF=off` | Turns off the switches that make Steam's windows draw (`inprocess` tries another way). |
+| `FERRY_LAUNCHER_CEF=off` | Turns off the same kind of switches for other launchers (the EA app and Battle.net); Steam keeps `FERRY_STEAM_CEF`. |
 
 In the registry, under `HKCU\Software\Wine\Mac Driver`: `WindowsMenusInMenuBar` = `n` keeps programs' menus out of the Mac menu bar, and `EditMenu` = `message` sends the Mac Edit menu's commands as messages instead of keys (any other value but `key` turns it off). Every patch and its switches are in [Ferry's patches](docs/patches.md).
 
@@ -114,7 +115,7 @@ It helps to include your Mac model, macOS version, the engine version, the progr
 - [Gcenx](https://github.com/Gcenx), whose MacPorts recipes and macOS builds this build is based on.
 - [marzent's wine-msync](https://github.com/marzent/wine-msync), the MSync design behind patch 0005, and CodeWeavers' open-source Wine, whose port of it to Wine 11 patch 0005 is taken from (LGPL-2.1-or-later; see [docs/msync.md](docs/msync.md)).
 - CodeWeavers' open-source Wine (26.3, LGPL-2.1-or-later), the source of patches 0007 to 0022; what it adds over upstream Wine and how each change was chosen is in [docs/codeweavers-changes-catalog.md](docs/codeweavers-changes-catalog.md).
-- [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), whose Steam launcher rule (`dlls/kernelbase/launchers.c`, LGPL-2.1-or-later) is the approach behind patch 0002: Steam's browser process gets switches that keep CEF's drawing in one process. Patch 0002 is Ferry's own implementation of it.
+- [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine), whose Steam launcher rule (`dlls/kernelbase/launchers.c`, LGPL-2.1-or-later) is the approach behind patch 0002: Steam's browser process gets switches that keep CEF's drawing in one process. Patch 0002 is Ferry's own implementation of it, widened into a small table that also covers the EA app and Battle.net.
 
 ## Licence
 

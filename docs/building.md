@@ -17,7 +17,7 @@
 | `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
 | `.github/workflows/follow-staging.yml` | Daily check for a new Wine Staging in Gcenx's recipe: bumps `VERSION` and the pin, checks the patches still apply and tags the new release (see [Releases](#releases)). |
-| `docs/` | Notes behind the patches, such as [steam-window-findings.md](steam-window-findings.md) (patch 0002). |
+| `docs/` | Notes behind the patches, such as [steam-window-findings.md](steam-window-findings.md) and [launcher-findings.md](launcher-findings.md) (patch 0002). |
 
 The tests are in [Testing](testing.md); the patches in [Ferry's patches](patches.md).
 
@@ -87,6 +87,8 @@ tests/cw-fixes.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/
 tests/msync.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/syncstress.exe /tmp/syncstress32.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/leakcheck.exe tests/programs/leakcheck.c
 tests/msync-leak.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/leakcheck.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/proclist.exe tests/programs/proclist.c -lntdll
+tests/launchers.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/proclist.exe
 build/local.sh conformance     # Wine's ntdll, kernel32 and user32 tests into ~/ferry-wine-build/out/conformance (about a minute)
 tests/conformance.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz ~/ferry-wine-build/out/conformance
 ```

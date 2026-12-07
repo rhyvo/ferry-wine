@@ -1,37 +1,50 @@
-Subject: kernelbase: Give Steam's CEF browser process switches that keep its drawing in-process.
+Subject: kernelbase: Give launchers' CEF browser processes switches that keep their drawing in-process.
 
 Steam's sign-in and main windows stayed black on macOS. With Ferry's -cef-disable-gpu
 -cef-disable-gpu-compositing, CEF composites in software but still in a separate GPU process,
 which draws each frame with GetDC + BitBlt onto a window of the browser process. winemac has no
-pGetDC, so that drawing goes nowhere.
+pGetDC, so that drawing goes nowhere. The EA app's and Battle.net's login pages stayed blank
+for the same reason.
 
-When steamwebhelper.exe under \Steam\bin\cef\ is started without --type= (the browser process),
-CreateProcessInternalW appends whichever of --disable-gpu --disable-gpu-compositing
---single-process --no-sandbox it lacks, so browser, renderer and compositor run in one process
-and draw onto its own windows. This is MetalSharp's choice for Steam; in testing it showed the
-sign-in window 8 of 8 times. FERRY_STEAM_CEF=inprocess uses --in-process-gpu instead (renderers
-stay separate; it hung once at startup in 11 runs); FERRY_STEAM_CEF=off turns the rule off.
-Each time the rule fires it logs one WARN line (channel process) with the mode; the full
-resulting command line is logged with WINEDEBUG=trace+process.
+CreateProcessInternalW looks the new process up in a small table of launcher browser processes
+({ exe name, folder its path must contain or NULL, switches }). When one is started without
+--type= (the browser process, not one of its children), it appends whichever of the entry's
+switches it lacks:
+- steamwebhelper.exe under \Steam\bin\cef\: --disable-gpu --disable-gpu-compositing
+  --single-process --no-sandbox, so browser, renderer and compositor run in one process and draw
+  onto its own windows. This is MetalSharp's choice for Steam; in testing it showed the sign-in
+  window 8 of 8 times. FERRY_STEAM_CEF=inprocess uses --in-process-gpu instead (renderers stay
+  separate; it hung once at startup in 11 runs); FERRY_STEAM_CEF=off turns the Steam rule off.
+- EADesktop.exe under \Electronic Arts\EA Desktop\ (the EA app's browser process; its children
+  are EACefSubProcess.exe): --in-process-gpu --disable-gpu-compositing. Without them its sign-in
+  window is one flat colour; with them it shows the sign-in page.
+- Battle.net.exe under \Battle.net\ (Battle.net's browser process; its children are
+  Battle.net.exe with --type=): --in-process-gpu --disable-gpu-compositing. Without them the
+  web half of its login window stays blank; with them it shows the login page.
+FERRY_LAUNCHER_CEF=off turns off every rule but Steam's. A program that isn't in the table,
+such as a game that embeds CEF, keeps its command line. Each time a rule fires it logs one WARN
+line (channel process) with the exe and mode; the full resulting command line is logged with
+WINEDEBUG=trace+process. docs/launcher-findings.md records what each launcher needed; the
+launchers that aren't in the table are explained there. tests/launchers.sh checks the table.
 
 The approach is MetalSharp Wine's Steam launcher rule (dlls/kernelbase/launchers.c,
 LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 ---
 --- a/dlls/kernelbase/process.c
 +++ b/dlls/kernelbase/process.c
-@@ -518,8 +518,91 @@
-     RtlFreeUnicodeString( &desktopW );
-     RtlFreeUnicodeString( &titleW );
+@@ -520,6 +520,138 @@ done:
      return ret;
-+}
-+
-+/* Ferry: Steam's browser (CEF steamwebhelper.exe) draws its pages from a separate GPU process into
-+ * windows of the browser process. winemac can't show another process's drawing on a window
-+ * (no pGetDC), so Steam's windows stay black. Its browser process gets switches that move the
-+ * drawing onto its windows into the browser process. The approach is MetalSharp Wine's Steam rule
-+ * (dlls/kernelbase/launchers.c, LGPL-2.1-or-later); this is Ferry's own implementation.
-+ * FERRY_STEAM_CEF: unset or "single" (default: everything in one process, as MetalSharp does),
-+ * "inprocess" (the GPU process becomes a thread of the browser; renderers stay separate), "off". */
+ }
+ 
++/* Ferry: a CEF browser draws its pages from a separate GPU process into windows of the browser
++ * process. winemac can't show another process's drawing on a window (no pGetDC), so those windows
++ * stay blank. A launcher's browser process, found in the table below by its exe name and folder,
++ * gets switches that keep that drawing in the browser process. The Steam rule's approach is
++ * MetalSharp Wine's (dlls/kernelbase/launchers.c, LGPL-2.1-or-later); this is Ferry's own
++ * implementation. Each rule is checked in docs/launcher-findings.md and tests/launchers.sh.
++ * FERRY_STEAM_CEF (Steam only): unset or "single" (default: everything in one process, as
++ * MetalSharp does), "inprocess" (the GPU process becomes a thread of the browser; renderers stay
++ * separate), "off". FERRY_LAUNCHER_CEF=off turns off every rule but Steam's. */
 +
 +/* whether an argument after argv[0] is sw (or, with prefix, starts with it); case-insensitive,
 + * quotes ignored */
@@ -60,50 +73,97 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 +        else if (prefix ? !wcsnicmp( arg, sw, len ) : !longer && !wcsicmp( arg, sw )) return TRUE;
 +    }
 +    return FALSE;
- }
- 
-+static BOOL has_steam_cef_dir( const WCHAR *str )
++}
++
++struct cef_rule
 +{
++    const WCHAR *image;          /* the browser process's exe name */
++    const WCHAR *folder;         /* a folder its path must contain (either slash), or NULL */
++    const WCHAR *switches[4];    /* appended unless already there; a NULL ends the list */
++};
++
++static const struct cef_rule cef_rules[] =
++{
++    /* first: Steam, ruled by FERRY_STEAM_CEF; these are its default ("single") switches */
++    { L"steamwebhelper.exe", L"\\Steam\\bin\\cef\\",
++      { L"--disable-gpu", L"--disable-gpu-compositing", L"--single-process", L"--no-sandbox" } },
++    /* the others, ruled by FERRY_LAUNCHER_CEF */
++    { L"EADesktop.exe", L"\\Electronic Arts\\EA Desktop\\",
++      { L"--in-process-gpu", L"--disable-gpu-compositing" } },
++    { L"Battle.net.exe", L"\\Battle.net\\",
++      { L"--in-process-gpu", L"--disable-gpu-compositing" } },
++};
++
++static const WCHAR *steam_inprocess[4] =
++    { L"--disable-gpu", L"--disable-gpu-compositing", L"--in-process-gpu", L"--no-sandbox" };
++
++/* whether str contains folder, '\\' and '/' alike, case-insensitive */
++static BOOL has_folder( const WCHAR *str, const WCHAR *folder )
++{
++    unsigned int i;
++
 +    for (; *str; str++)
-+        if (!wcsnicmp( str, L"\\Steam\\bin\\cef\\", 15 ) || !wcsnicmp( str, L"/Steam/bin/cef/", 15 )) return TRUE;
++    {
++        for (i = 0; folder[i] && str[i]; i++)
++        {
++            if ((folder[i] == '\\' || folder[i] == '/') && (str[i] == '\\' || str[i] == '/')) continue;
++            if (towlower( folder[i] ) != towlower( str[i] )) break;
++        }
++        if (!folder[i]) return TRUE;
++    }
 +    return FALSE;
 +}
 +
-+/* returns a new command line for Steam's browser process, or NULL to keep it */
-+static WCHAR *steam_cef_cmdline( const WCHAR *app_name, const WCHAR *cmdline )
++/* returns a new command line for a launcher's browser process, or NULL to keep it */
++static WCHAR *launcher_cef_cmdline( const WCHAR *app_name, const WCHAR *cmdline )
 +{
-+    static const WCHAR *single[] = { L"--disable-gpu", L"--disable-gpu-compositing", L"--single-process", L"--no-sandbox" };
-+    static const WCHAR *inprocess[] = { L"--disable-gpu", L"--disable-gpu-compositing", L"--in-process-gpu", L"--no-sandbox" };
-+    const WCHAR *name = app_name, *p, **sw = single;
++    const struct cef_rule *rule = NULL;
++    const WCHAR *name = app_name, *p, *const *sw;
 +    WCHAR mode[16], *ret;
 +    size_t len = wcslen( cmdline ) + 1, rest;
 +    unsigned int i;
 +    DWORD n;
 +
 +    for (p = app_name; *p; p++) if (*p == '\\' || *p == '/') name = p + 1;
-+    if (wcsicmp( name, L"steamwebhelper.exe" )) return NULL;
-+    if (!has_steam_cef_dir( app_name ) && !has_steam_cef_dir( cmdline )) return NULL;
++    for (i = 0; i < ARRAY_SIZE(cef_rules) && !rule; i++)
++    {
++        if (wcsicmp( name, cef_rules[i].image )) continue;
++        if (!cef_rules[i].folder || has_folder( app_name, cef_rules[i].folder ) ||
++            has_folder( cmdline, cef_rules[i].folder )) rule = &cef_rules[i];
++    }
++    if (!rule) return NULL;
 +    if (cmdline_has_switch( cmdline, L"--type=", TRUE )) return NULL;   /* children follow the browser */
 +
-+    n = GetEnvironmentVariableW( L"FERRY_STEAM_CEF", mode, ARRAY_SIZE(mode) );
-+    if (!n || n >= ARRAY_SIZE(mode)) wcscpy( mode, L"single" );   /* unset (or unknown and too long) */
-+    if (!wcsicmp( mode, L"off" )) return NULL;
-+    if (!wcsicmp( mode, L"inprocess" )) sw = inprocess;
++    sw = rule->switches;
++    if (rule == cef_rules)
++    {
++        n = GetEnvironmentVariableW( L"FERRY_STEAM_CEF", mode, ARRAY_SIZE(mode) );
++        if (!n || n >= ARRAY_SIZE(mode)) wcscpy( mode, L"single" );   /* unset (or unknown and too long) */
++        if (!wcsicmp( mode, L"off" )) return NULL;
++        if (!wcsicmp( mode, L"inprocess" )) sw = steam_inprocess;
++    }
++    else
++    {
++        n = GetEnvironmentVariableW( L"FERRY_LAUNCHER_CEF", mode, ARRAY_SIZE(mode) );
++        if (n && n < ARRAY_SIZE(mode) && !wcsicmp( mode, L"off" )) return NULL;
++        if (!n || n >= ARRAY_SIZE(mode)) wcscpy( mode, L"on" );
++    }
 +
-+    for (i = 0; i < 4; i++) len += wcslen( sw[i] ) + 1;
++    for (i = 0; i < 4 && sw[i]; i++) len += wcslen( sw[i] ) + 1;
 +    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return NULL;
 +    wcscpy( ret, cmdline );
-+    for (i = 0; i < 4; i++)
++    for (i = 0; i < 4 && sw[i]; i++)
 +    {
 +        if (cmdline_has_switch( cmdline, sw[i], FALSE )) continue;
 +        wcscat( ret, L" " );
 +        wcscat( ret, sw[i] );
 +    }
-+    WARN( "Steam CEF rule applied to steamwebhelper.exe (FERRY_STEAM_CEF=%s)\n", debugstr_w(mode) );
++    WARN( "launcher CEF rule applied to %s (%s=%s)\n", debugstr_w(rule->image),
++          rule == cef_rules ? "FERRY_STEAM_CEF" : "FERRY_LAUNCHER_CEF", debugstr_w(mode) );
 +    if (TRACE_ON(process)) for (p = ret; *p; p += rest)   /* in pieces: debugstr_wn stops at ~300 characters */
 +    {
 +        rest = min( wcslen( p ), 120 );
-+        TRACE( "steamwebhelper: %s\n", debugstr_wn( p, rest ));
++        TRACE( "%s: %s\n", debugstr_w(rule->image), debugstr_wn( p, rest ));
 +    }
 +    return ret;
 +}
@@ -111,16 +171,16 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
  /**********************************************************************
   *           CreateProcessInternalW   (kernelbase.@)
   */
-@@ -558,6 +641,12 @@
-     {
-         if (!(tidy_cmdline = get_file_name( cmd_line, name, ARRAY_SIZE(name) ))) return FALSE;
+@@ -560,6 +692,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
          app_name = name;
-+    }
-+
-+    if ((p = steam_cef_cmdline( app_name, tidy_cmdline )))
+     }
+ 
++    if ((p = launcher_cef_cmdline( app_name, tidy_cmdline )))
 +    {
 +        if (tidy_cmdline != cmd_line) HeapFree( GetProcessHeap(), 0, tidy_cmdline );
 +        tidy_cmdline = p;
-     }
- 
++    }
++
      /* Warn if unsupported features are used */
+ 
+     if (flags & (IDLE_PRIORITY_CLASS | HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS |
