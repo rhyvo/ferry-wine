@@ -1,6 +1,7 @@
 #!/bin/bash
 # Manual test (needs a display and Accessibility permission for this shell, so it isn't run in CI):
-# a Windows program's menus show in the Mac menu bar (patches/0004-winemac-menu-bar.patch).
+# a Windows program's menus show in the Mac menu bar (patches/0004-winemac-menu-bar.patch), and the
+# Mac Edit menu (patch 0021) shows only while they don't, so there is never a second Edit menu.
 #
 # Usage: tests/menubar.sh <ferry-wine-*.tar.xz | unpacked folder> <menutest.exe>
 # menutest.exe is tests/programs/menutest.c built 32-bit with Wine's mingw:
@@ -59,6 +60,9 @@ program_menus() { bar | sed 1,2d | paste -sd ' ' -; }
 has_menu() { bar | grep -qx "$1"; }
 no_program_menus() { ! bar | grep -qxE 'File|View|Help'; }
 logged() { [[ -f "$log" ]] && tr -d '\r' <"$log" | grep -qx "$1"; }
+edit_menus() { bar | grep -cx Edit || true; }
+# edit_copy_shortcut: the shortcut shown for Edit > Copy (⌃C: menutest's own menu; ⌘C: the Mac one).
+edit_copy_shortcut() { mb items "$pid" Edit 2>/dev/null | awk -F '\t' '$1 == "Copy" {print $4; exit}'; }
 
 echo "==> Prefix $prefix"
 start_menutest
@@ -69,6 +73,11 @@ wait_until 10 has_menu File || true
 menus=$(program_menus)
 if [[ "$menus" == "File View Help"* ]]; then pass "(a) the menu bar shows File, View, Help after the application menu: $menus"
 else fail "(a) the menu bar shows '$menus' after the application menu, expected File, View, Help first"; fi
+
+# (j) The program's menus are shown, so the Mac Edit menu isn't: one Edit menu, menutest's own.
+n=$(edit_menus) copy=$(edit_copy_shortcut)
+if [[ "$n" == 1 && "$copy" == "⌃C" ]]; then pass "(j) one Edit menu, the program's (Copy ⌃C)"
+else fail "(j) $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
 
 # (b) File: New, a separator, Exit. Its Ctrl+N shows as ⌃N: by default Wine's Command key is Alt,
 #     so ⌃N is the key that works (with LeftCommandIsCtrl it is ⌘N, see (i)).
@@ -93,6 +102,10 @@ if wait_until 10 logged 101; then pass "(e) File > New logged 101"; else fail "(
 if wait_until 10 eval 'mb windows "$pid" | grep -qx "Ferry menu test dialog"'; then
     if wait_until 5 no_program_menus; then pass "(e) with the dialog in front the menu bar has no File/View/Help: $(program_menus)"
     else fail "(e) with the dialog in front the menu bar still shows: $(program_menus)"; fi
+    # (k) A window without menus in front: the Mac Edit menu shows, once.
+    n=$(edit_menus) copy=$(edit_copy_shortcut)
+    if [[ "$n" == 1 && "$copy" == "⌘C" ]]; then pass "(k) with the dialog in front, one Edit menu, the Mac one (Copy ⌘C)"
+    else fail "(k) with the dialog in front, $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
     mb close "$pid" "Ferry menu test dialog" || true
     if wait_until 10 has_menu File; then pass "(e) after the dialog closed the menu bar shows again: $(program_menus)"
     else fail "(e) after the dialog closed the menu bar shows: $(program_menus)"; fi
@@ -131,11 +144,19 @@ stop_prefix_processes "$prefix" >/dev/null
 WINE_TIMEOUT=120 run_wine "$prefix" reg add 'HKCU\Software\Wine\Mac Driver' /v WindowsMenusInMenuBar /t REG_SZ /d n /f >/dev/null 2>&1
 start_menutest
 sleep 3
-if no_program_menus && [[ "$(program_menus)" == "Window" ]]; then
+if no_program_menus && [[ "$(program_menus)" == "Edit Window" ]]; then
     pass "(h) with WindowsMenusInMenuBar=n the menu bar shows only Wine's own menus: $(bar | paste -sd ' ' -)"
 else
     fail "(h) with WindowsMenusInMenuBar=n the menu bar shows: $(bar | paste -sd ' ' -)"
 fi
+
+# (l) The Mac Edit menu's Copy reaches the program as Ctrl+C (menutest's accelerator logs 501).
+copy=$(edit_copy_shortcut)
+if [[ "$copy" == "⌘C" ]]; then pass "(l) with WindowsMenusInMenuBar=n the Mac Edit menu shows Copy ⌘C"
+else fail "(l) with WindowsMenusInMenuBar=n Edit > Copy shows '$copy'"; fi
+mb press "$pid" Edit Copy || true
+if wait_until 10 logged 501; then pass "(l) the Mac Edit menu's Copy reached menutest as Ctrl+C (501)"
+else fail "(l) the Mac Edit menu's Copy didn't reach menutest (no 501 logged)"; fi
 
 stop_prefix_processes "$prefix"
 if [[ $failures -eq 0 ]]; then

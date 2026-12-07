@@ -23,7 +23,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `tests/msync-leak.sh` | Leak check of MSync: helper processes (`tests/programs/leakcheck.c`) start, use objects and exit beside a long-running one; wineserver's object count and memory must not grow with their number. |
 | `tests/msync-soak.sh` | Long MSync run, by hand or with the build workflow's "soak" option: kernel32's sync test 25 times per arch, then a 30-minute `tests/msync.sh` at 16 threads x 8 processes. |
 | `tests/conformance.sh` | Wine's own sync and message-wait conformance tests, 64- and 32-bit, with `WINEMSYNC` unset and set: the results must match. `build/conformance-tests.sh` builds them from the same Wine tree. |
-| `tests/menubar.sh` | Manual test, needs a display and Accessibility permission for the shell: runs `tests/programs/menutest.c` (32-bit) in a throwaway prefix and checks its menus in the Mac menu bar (patch 0004) through `tests/menubar.swift`. |
+| `tests/menubar.sh` | Manual test, needs a display and Accessibility permission for the shell: runs `tests/programs/menutest.c` (32-bit) in a throwaway prefix and checks its menus in the Mac menu bar (patch 0004) through `tests/menubar.swift`, and that the Mac Edit menu (patch 0021) shows only while the program's menus don't. |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
 | `.github/workflows/follow-staging.yml` | Daily check for a new Wine Staging in Gcenx's recipe: bumps `VERSION` and the pin, checks the patches still apply and tags the new release (see "Releases"). |
 | `docs/` | Notes behind the patches, such as `docs/steam-window-findings.md` (patch 0002). |
@@ -52,6 +52,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0018-cw-rosetta-service-ldt.patch` | services.exe waits 40 s instead of 10 s for a service to start (slow under Rosetta 2), and under Rosetta 2 a 32-bit program setting LDT entries gets "not implemented" instead of hanging. From CodeWeavers' open-source Wine (CodeWeavers bugs 20218, 26470, 26456). |
 | `0019-cw-heap-cpu-knobs.patch` | Per-game knobs: `WINE_HEAP_ZERO_MEMORY=1` makes the process heap zero every allocation (games that read uninitialised memory), `WINENCPU=<n>` reports at most n processors (old games that crash with many cores). Unset, nothing changes. From CodeWeavers' open-source Wine (CodeWeavers bugs 23394, 23427, 24711). |
 | `0020-cw-mic-permission.patch` | Before recording starts, Wine asks for macOS's microphone permission if it hasn't been given or refused yet, and says clearly when it was refused; a full-screen game keeps its displays and focus through the dialog. The app that starts Wine needs `NSMicrophoneUsageDescription` in its Info.plist. From CodeWeavers' open-source Wine. |
+| `0021-cw-mac-edit-menu.patch` | A Mac Edit menu (Undo, Cut, Copy, Paste, Delete, Select All, with ⌘Z/X/C/V/A) whose commands reach the program as Ctrl+key (`EditMenu` = `key`, the default) or as `WM_COPY`, `WM_PASTE`… (`message`); any other value turns it off. It shows only while the front window has no menus of its own in the menu bar (patch 0004), so there is never a second Edit menu. From CodeWeavers' open-source Wine (CodeWeavers bug 10912). |
 
 ## Releases
 

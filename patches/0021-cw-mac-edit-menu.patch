@@ -1,0 +1,504 @@
+Subject: winemac: A Mac Edit menu with Command-key shortcuts while the program's menus aren't shown.
+
+From CodeWeavers' open-source Wine 26.3 (CodeWeavers bug 10912, LGPL 2.1 or later), on top of
+patch 0004. The menu bar gets an Edit menu (Undo, Cut, Copy, Paste, Delete, Select All, with
+Command-Z/X/C/V/A), so Mac users' Command-key shortcuts and the menu work in Windows programs
+(text fields, editors, launchers' sign-in fields). A command reaches the focused window as:
+- EditMenu=key (the default): the matching Ctrl+key (Backspace for Delete), with Alt released
+  first so focus doesn't go to the program's menu bar;
+- EditMenu=message: WM_COPY, WM_CUT, WM_CLEAR, WM_PASTE, EM_SETSEL (select all) or EM_UNDO;
+- anything else: no Edit menu, and Wine windows don't take its actions.
+HKCU\Software\Wine\Mac Driver\EditMenu, or the same under AppDefaults\<app.exe>\Mac Driver, read
+at start like the driver's other options.
+
+Ferry's rule: the Mac Edit menu shows only while the key window has no menus of its own in the
+menu bar (WindowsMenusInMenuBar=n, or a window without a menu, such as a dialog). While patch
+0004 shows the program's menus, the Mac Edit menu is hidden, so there is never a second Edit
+menu: the program's own Edit menu (if it has one) wins, and a hidden item's Command-key
+shortcuts don't act either, so those keys go to the program as before.
+
+Not ported: the removal of other Edit-action key equivalents while a Wine window is key
+with the menu off (nothing in this engine's menus has them). Tested by tests/menubar.sh (checks
+j, k and l; tests/programs/menutest.c now has an Edit menu with Copy Ctrl+C).
+---
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index 5faf558..39d60ea 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -99,6 +99,7 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+ 
+     NSArray* installedWindowsMenuItems;
+     WineWindow* installedWindowsMenuOwner;
++    NSMenuItem* editMenuItem;
+     BOOL menuBarTracking;
+     BOOL updatingWindowsMenu;
+ }
+@@ -142,6 +143,7 @@ - (void) adjustWindowLevels;
+     - (void) updateFullscreenWindows;
+ 
+     - (BOOL) handleEvent:(NSEvent*)anEvent;
++    - (BOOL) isEditMenuAction:(SEL)selector;
+     - (void) didSendEvent:(NSEvent*)anEvent;
+ 
+ @end
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 386b4dc..0a4c838 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -217,6 +217,7 @@ - (void) dealloc
+         [keyWindows release];
+         [installedWindowsMenuItems release];
+         [installedWindowsMenuOwner release];
++        [editMenuItem release];
+         [eventQueues release];
+         [eventQueuesLock release];
+         if (requestsManipQueue) dispatch_release(requestsManipQueue);
+@@ -294,6 +295,28 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+             [item setSubmenu:submenu];
+             [mainMenu addItem:item];
+ 
++            // Edit menu (CodeWeavers bug 10912): its commands reach the program as Ctrl+key or as
++            // WM_COPY, WM_PASTE... (EditMenu). Hidden while the program's own menus are in the menu
++            // bar (see updateWindowsMenus), so there is never a second Edit menu.
++            if (mac_edit_menu != MAC_EDIT_MENU_DISABLED)
++            {
++                submenu = [[[NSMenu alloc] initWithTitle:@"Edit"] autorelease];
++                [submenu addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
++                [submenu addItem:[NSMenuItem separatorItem]];
++                [submenu addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
++                [submenu addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
++                [submenu addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
++                [submenu addItemWithTitle:@"Delete" action:@selector(delete:) keyEquivalent:@""];
++                [submenu addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
++                item = [[[NSMenuItem alloc] init] autorelease];
++                [item setTitle:@"Edit"];
++                [item setSubmenu:submenu];
++                [item setHidden:[installedWindowsMenuItems count] > 0];
++                [mainMenu addItem:item];
++                [editMenuItem release];
++                editMenuItem = [item retain];
++            }
++
+             // Window menu
+             submenu = [[[NSMenu alloc] initWithTitle:WineLocalizedString(STRING_MENU_WINDOW)] autorelease];
+             [submenu addItemWithTitle:WineLocalizedString(STRING_MENU_ITEM_MINIMIZE)
+@@ -414,6 +437,17 @@ - (void) updateWindowsMenus
+         installedWindowsMenuItems = [owner.windowsMenuItems retain];
+         [installedWindowsMenuOwner release];
+         installedWindowsMenuOwner = installedWindowsMenuItems ? [owner retain] : nil;
++
++        /* The Mac Edit menu only while the program's own menus aren't shown: theirs wins. A
++           hidden item's key equivalents don't work either, so the keys go to the program. */
++        [editMenuItem setHidden:[installedWindowsMenuItems count] > 0];
++    }
++
++    - (BOOL) isEditMenuAction:(SEL)selector
++    {
++        return selector == @selector(copy:) || selector == @selector(cut:) ||
++               selector == @selector(delete:) || selector == @selector(paste:) ||
++               selector == @selector(selectAll:) || selector == @selector(undo:);
+     }
+ 
+     - (void) windowRejectedFocus:(WineWindow*)window
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index e26992d..8784e58 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -2342,6 +2342,8 @@ - (BOOL) validateMenuItem:(NSMenuItem *)menuItem
+ 
+         if ([menuItem action] == @selector(makeKeyAndOrderFront:))
+             ret = [self isKeyWindow] || (!self.disabled && !self.noForeground);
++        else if ([menuItem action] == @selector(undo:))  /* the Mac Edit menu */
++            ret = TRUE;
+         if ([menuItem action] == @selector(toggleFullScreen:) && (self.disabled || maximized))
+             ret = NO;
+ 
+@@ -2458,6 +2460,75 @@ - (void) sendEvent:(NSEvent*)event
+         }
+     }
+ 
++    /* The Mac Edit menu, from CodeWeavers' open-source Wine (CodeWeavers bug 10912). */
++    - (void) sendEditMenuCommand:(int)command
++    {
++        macdrv_event* event;
++        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
++
++        if (mac_edit_menu == MAC_EDIT_MENU_DISABLED) // Shouldn't get here
++        {
++            ERR("The Mac Edit menu is supposed to be disabled\n");
++            NSBeep();
++            return;
++        }
++
++        event = macdrv_create_event(EDIT_MENU_COMMAND, self);
++        event->edit_menu_command.command = command;
++        event->edit_menu_command.time_ms = [[WineApplicationController sharedController] ticksForEventTime:now];
++
++        [queue postEvent:event];
++
++        macdrv_release_event(event);
++
++        // Deliberately leave an incorrect notion of the modifier keys (for when the user used a
++        // Command-key shortcut for an Edit menu item): both Wine and this class pretend that
++        // Command/Alt are not pressed, so that releasing the key doesn't put focus on the
++        // program's menu bar. If the user keeps Command pressed and types another key, it is
++        // taken as newly pressed and the right event brings everyone back in sync.
++        lastModifierFlags &= ~(NX_COMMANDMASK | NX_DEVICELCMDKEYMASK | NX_DEVICERCMDKEYMASK);
++    }
++
++    - (void) copy:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_COPY];
++    }
++
++    - (void) cut:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_CUT];
++    }
++
++    - (void) delete:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_DELETE];
++    }
++
++    - (void) paste:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_PASTE];
++    }
++
++    - (void) selectAll:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_SELECT_ALL];
++    }
++
++    - (void) undo:(id)sender
++    {
++        [self sendEditMenuCommand:EDIT_COMMAND_UNDO];
++    }
++
++    /* With the Edit menu off, Wine windows don't take its actions (Services and the like). */
++    - (BOOL) respondsToSelector:(SEL)selector
++    {
++        if (mac_edit_menu == MAC_EDIT_MENU_DISABLED &&
++            [[WineApplicationController sharedController] isEditMenuAction:selector])
++            return FALSE;
++
++        return [super respondsToSelector:selector];
++    }
++
+     - (void) miniaturize:(id)sender
+     {
+         /* When Stage Manager is enabled, miniaturize: just moves the app/window to
+diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
+index fed2ad8..a2f3b8f 100644
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -37,6 +37,7 @@ static const char *dbgstr_event(int type)
+     static const char * const event_names[] = {
+         "APP_QUIT_REQUESTED",
+         "DISPLAYS_CHANGED",
++        "EDIT_MENU_COMMAND",
+         "HOTKEY_PRESS",
+         "KEY_PRESS",
+         "KEY_RELEASE",
+@@ -83,6 +84,7 @@ static macdrv_event_mask get_event_mask(DWORD mask)
+ 
+     if (mask & QS_KEY)
+     {
++        event_mask |= event_mask_for_type(EDIT_MENU_COMMAND);
+         event_mask |= event_mask_for_type(KEY_PRESS);
+         event_mask |= event_mask_for_type(KEY_RELEASE);
+         event_mask |= event_mask_for_type(KEYBOARD_CHANGED);
+@@ -318,6 +320,9 @@ void macdrv_handle_event(const macdrv_event *event)
+     case DISPLAYS_CHANGED:
+         macdrv_displays_changed(event);
+         break;
++    case EDIT_MENU_COMMAND:
++        macdrv_edit_menu_command(event);
++        break;
+     case HOTKEY_PRESS:
+         macdrv_hotkey_press(event);
+         break;
+diff --git a/dlls/winemac.drv/keyboard.c b/dlls/winemac.drv/keyboard.c
+index 5534028..4831887 100644
+--- a/dlls/winemac.drv/keyboard.c
++++ b/dlls/winemac.drv/keyboard.c
+@@ -1048,6 +1048,180 @@ void macdrv_keyboard_changed(const macdrv_event *event)
+ }
+ 
+ 
++/* The Mac Edit menu, from CodeWeavers' open-source Wine (CodeWeavers bug 10912) */
++static WORD vkey_to_scan(WORD vkey)
++{
++    struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
++    int keyc;
++
++    for (keyc = 0; keyc < sizeof(thread_data->keyc2vkey)/sizeof(thread_data->keyc2vkey[0]); keyc++)
++    {
++        if (thread_data->keyc2vkey[keyc] == vkey)
++            return thread_data->keyc2scan[keyc];
++    }
++
++    return 0;
++}
++
++/***********************************************************************
++ *              macdrv_edit_menu_command
++ *
++ * Handler for EDIT_MENU_COMMAND events: a command of the Mac Edit menu (or its Command-key
++ * shortcut) reaches the program as Ctrl+key (EditMenu=key, the default) or as WM_COPY,
++ * WM_PASTE... to the focus window (EditMenu=message).
++ */
++void macdrv_edit_menu_command(const macdrv_event *event)
++{
++    HWND hwnd = macdrv_get_window_hwnd(event->window);
++
++    TRACE("hwnd %p command %d\n", hwnd, event->edit_menu_command.command);
++
++    if (mac_edit_menu == MAC_EDIT_MENU_DISABLED)
++    {
++        WARN("edit menu disabled, shouldn't be here\n");
++        return;
++    }
++
++    if (mac_edit_menu == MAC_EDIT_MENU_BY_KEY)
++    {
++        WORD key_vkey, key_scan;
++        BOOL left_alt_down, right_alt_down, control_down = FALSE, need_control = TRUE;
++        WORD left_alt_scan = 0, right_alt_scan = 0, control_scan = 0;
++        DWORD flags;
++
++        switch (event->edit_menu_command.command)
++        {
++            case EDIT_COMMAND_COPY:         key_vkey = 'C'; break;
++            case EDIT_COMMAND_CUT:          key_vkey = 'X'; break;
++            case EDIT_COMMAND_DELETE:       key_vkey = VK_BACK; need_control = FALSE; break;
++            case EDIT_COMMAND_PASTE:        key_vkey = 'V'; break;
++            case EDIT_COMMAND_SELECT_ALL:   key_vkey = 'A'; break;
++            case EDIT_COMMAND_UNDO:         key_vkey = 'Z'; break;
++            default:
++                WARN("unrecognized edit command %d\n", event->edit_menu_command.command);
++                return;
++        }
++        key_scan = vkey_to_scan(key_vkey);
++
++        left_alt_down = (NtUserGetAsyncKeyState(VK_LMENU) & 0x8000) != 0;
++        right_alt_down = (NtUserGetAsyncKeyState(VK_RMENU) & 0x8000) != 0;
++        if (need_control)
++            control_down = (NtUserGetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
++
++        if (left_alt_down)
++            left_alt_scan = vkey_to_scan(VK_LMENU);
++        if (right_alt_down)
++            right_alt_scan = vkey_to_scan(VK_RMENU);
++        if (need_control && !control_down)
++            control_scan = vkey_to_scan(VK_LCONTROL);
++
++        if ((left_alt_down && !left_alt_scan) || (right_alt_down && !right_alt_scan) ||
++            (need_control && !control_down && !control_scan) || !key_scan)
++        {
++            WARN("failed to find scan codes\n");
++            return;
++        }
++
++        /* Alt key may be down but we don't want it down for the Control-C/V/X/...
++           sequence that follows.  So simulate releasing it.  Unfortunately,
++           that will often put focus on the menu bar.  To counteract that,
++           we simulate pressing and releasing it again.  [An earlier attempt
++           to use WM_CANCELMODE for this purpose worked for some cases (e.g.
++           Notepad) but not others (e.g. Outlook 2010 and its ribbon).] */
++        if (left_alt_down)
++        {
++            flags = KEYEVENTF_KEYUP;
++            if (left_alt_scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++            macdrv_send_keyboard_input(hwnd, VK_LMENU, left_alt_scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++        }
++        if (right_alt_down)
++        {
++            flags = KEYEVENTF_KEYUP;
++            if (right_alt_scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++            macdrv_send_keyboard_input(hwnd, VK_RMENU, right_alt_scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++        }
++        if (left_alt_down ^ right_alt_down)
++        {
++            WORD vkey = left_alt_down ? VK_LMENU : VK_RMENU;
++            WORD scan = left_alt_down ? left_alt_scan : right_alt_scan;
++
++            flags = 0;
++            if (scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++            macdrv_send_keyboard_input(hwnd, vkey, scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++            flags ^= KEYEVENTF_KEYUP;
++            macdrv_send_keyboard_input(hwnd, vkey, scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++        }
++
++        /* Simulate Control key press, if necessary. */
++        if (need_control && !control_down)
++        {
++            flags = 0;
++            if (control_scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++            macdrv_send_keyboard_input(hwnd, VK_LCONTROL, control_scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++        }
++
++        /* Simulate press and release of the edit menu item accelerator key. */
++        flags = 0;
++        if (key_scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++        macdrv_send_keyboard_input(hwnd, key_vkey, key_scan & 0xff, flags,
++                                   event->edit_menu_command.time_ms);
++
++        flags |= KEYEVENTF_KEYUP;
++        macdrv_send_keyboard_input(hwnd, key_vkey, key_scan & 0xff, flags,
++                                   event->edit_menu_command.time_ms);
++
++        /* Simulate Control key release to restore previous state, if necessary. */
++        if (need_control && !control_down)
++        {
++            flags = KEYEVENTF_KEYUP;
++            if (control_scan & 0x100) flags |= KEYEVENTF_EXTENDEDKEY;
++            macdrv_send_keyboard_input(hwnd, VK_LCONTROL, control_scan & 0xff, flags,
++                                       event->edit_menu_command.time_ms);
++        }
++
++        /* In theory, we should simulate an Alt key press here if it was down
++           when we started.  However, that would mean that focus would be put on
++           the menu bar when the user lets go, which we don't want.  Instead, we
++           leave Wine with an incorrect sense of the state of the Alt key.  The
++           Cocoa thread has also cleared its internal record that the Command
++           key is down.  That has two effects: 1) when the user releases the
++           Command key, the Cocoa code thinks nothing has changed and doesn't
++           generate an event; and 2) if the user keeps Command down and issues
++           another key event, the Cocoa code will think the Command key is newly
++           pressed and will generate an event.  In other words, it will resync
++           with the actual key state and generate only the events necessary. */
++    }
++    else /* mac_edit_menu == MAC_EDIT_MENU_BY_MESSAGE */
++    {
++        UINT msg;
++        LPARAM lparam = 0;
++        HWND focus;
++
++        switch (event->edit_menu_command.command)
++        {
++            case EDIT_COMMAND_COPY:         msg = WM_COPY; break;
++            case EDIT_COMMAND_CUT:          msg = WM_CUT; break;
++            case EDIT_COMMAND_DELETE:       msg = WM_CLEAR; break;
++            case EDIT_COMMAND_PASTE:        msg = WM_PASTE; break;
++            case EDIT_COMMAND_SELECT_ALL:   msg = EM_SETSEL; lparam = -1; break;
++            case EDIT_COMMAND_UNDO:         msg = EM_UNDO; break;
++            default:
++                WARN("unrecognized edit command %d\n", event->edit_menu_command.command);
++                return;
++        }
++
++        focus = get_focus();
++        if (focus == hwnd || NtUserIsChild(hwnd, focus))
++            NtUserPostMessage(focus, msg, 0, lparam);
++    }
++}
++
++
+ /***********************************************************************
+  *              macdrv_hotkey_press
+  *
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index 8a593c0..a77e891 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -294,6 +294,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+ 
+ extern void macdrv_compute_keyboard_layout(struct macdrv_thread_data *thread_data);
+ extern void macdrv_keyboard_changed(const macdrv_event *event);
++extern void macdrv_edit_menu_command(const macdrv_event *event);
+ extern void macdrv_key_event(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_hotkey_press(const macdrv_event *event);
+ extern HKL macdrv_get_hkl_from_source(TISInputSourceRef input_source);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index f3d96ef..c36ce2d 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -69,6 +69,22 @@
+     TOPMOST_FLOAT_INACTIVE_ALL,
+ };
+ 
++/* The Mac Edit menu (CodeWeavers bug 10912) */
++enum {
++    MAC_EDIT_MENU_DISABLED,
++    MAC_EDIT_MENU_BY_MESSAGE,
++    MAC_EDIT_MENU_BY_KEY,
++};
++
++enum {
++    EDIT_COMMAND_COPY,
++    EDIT_COMMAND_CUT,
++    EDIT_COMMAND_DELETE,
++    EDIT_COMMAND_PASTE,
++    EDIT_COMMAND_SELECT_ALL,
++    EDIT_COMMAND_UNDO,
++};
++
+ enum {
+     GL_SURFACE_IN_FRONT_OPAQUE,
+     GL_SURFACE_IN_FRONT_TRANSPARENT,
+@@ -106,6 +122,7 @@
+ /* main */
+ extern int topmost_float_inactive;
+ extern bool capture_displays_for_fullscreen;
++extern int mac_edit_menu;
+ extern bool left_option_is_alt;
+ extern bool right_option_is_alt;
+ extern bool left_command_is_ctrl;
+@@ -258,6 +275,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+ enum {
+     APP_QUIT_REQUESTED,
+     DISPLAYS_CHANGED,
++    EDIT_MENU_COMMAND,
+     HOTKEY_PRESS,
+     KEY_PRESS,
+     KEY_RELEASE,
+@@ -306,6 +324,10 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+         struct {
+             bool activating;
+         }                                           displays_changed;
++        struct {
++            int             command;
++            unsigned long   time_ms;
++        }                                           edit_menu_command;
+         struct {
+             unsigned int    vkey;
+             unsigned int    mod_flags;
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index c0e0639..8ff9af0 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -41,6 +41,8 @@ int topmost_float_inactive = TOPMOST_FLOAT_INACTIVE_NONFULLSCREEN;
+ bool capture_displays_for_fullscreen = false;
+ bool allow_vsync = true;
+ bool allow_set_gamma = true;
++/* HKCU\Software\Wine\Mac Driver\EditMenu: "key" (default), "message" or anything else for none */
++int mac_edit_menu = MAC_EDIT_MENU_BY_KEY;
+ bool left_option_is_alt = false;
+ bool right_option_is_alt = false;
+ bool left_command_is_ctrl = false;
+@@ -323,6 +325,18 @@ static void setup_options(void)
+     if (!get_config_key(hkey, appkey, "AllowSetGamma", buffer, sizeof(buffer)))
+         allow_set_gamma = IS_OPTION_TRUE(buffer[0]);
+ 
++    /* The Mac Edit menu (CodeWeavers bug 10912) */
++    if (!get_config_key(hkey, appkey, "EditMenu", buffer, sizeof(buffer)))
++    {
++        static const WCHAR messageW[] = {'m','e','s','s','a','g','e',0};
++        static const WCHAR keyW[] = {'k','e','y',0};
++        if (!wcscmp(buffer, messageW))
++            mac_edit_menu = MAC_EDIT_MENU_BY_MESSAGE;
++        else if (!wcscmp(buffer, keyW))
++            mac_edit_menu = MAC_EDIT_MENU_BY_KEY;
++        else
++            mac_edit_menu = MAC_EDIT_MENU_DISABLED;
++    }
+     if (!get_config_key(hkey, appkey, "LeftOptionIsAlt", buffer, sizeof(buffer)))
+         left_option_is_alt = IS_OPTION_TRUE(buffer[0]);
+     if (!get_config_key(hkey, appkey, "RightOptionIsAlt", buffer, sizeof(buffer)))

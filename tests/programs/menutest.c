@@ -1,7 +1,8 @@
 /* menutest.exe: a 32-bit Win32 GUI program for tests/menubar.sh. Its window, "Ferry menu test",
- * has the menus File (New Ctrl+N 101, separator, Exit 102), View (Status Bar 201, checked) and
- * Help (About 301 greyed, an owner-drawn item without text, a bitmap item "Logo"). It appends
- * the id of each WM_COMMAND to the log file named by its first argument, one per line.
+ * has the menus File (New Ctrl+N 101, separator, Exit 102), View (Status Bar 201, checked),
+ * Help (About 301 greyed, an owner-drawn item without text, a bitmap item "Logo") and Edit (Copy
+ * Ctrl+C 501, also an accelerator). It appends the id of each WM_COMMAND to the log file named by
+ * its first argument, one per line.
  *   - Opening View (WM_INITMENUPOPUP) flips the Status Bar check, so it shows unchecked.
  *   - New opens a modal message box: a window with no menu in front of this one.
  *   - Exit adds the menu Tools > Options (401) at runtime and calls DrawMenuBar.
@@ -56,7 +57,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
 
 static HMENU create_menus(void)
 {
-    HMENU bar = CreateMenu(), file = CreatePopupMenu(), help = CreatePopupMenu();
+    HMENU bar = CreateMenu(), file = CreatePopupMenu(), help = CreatePopupMenu(), edit = CreatePopupMenu();
     MENUITEMINFOW logo = { sizeof(logo) };
 
     AppendMenuW(file, MF_STRING, 101, L"&New\tCtrl+N");
@@ -74,15 +75,20 @@ static HMENU create_menus(void)
     logo.hbmpItem = CreateBitmap(16, 16, 1, 32, NULL);
     InsertMenuItemW(help, 2, TRUE, &logo);
 
+    AppendMenuW(edit, MF_STRING, 501, L"&Copy\tCtrl+C");
+
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)file, L"&File");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)view_menu, L"&View");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"&Help");
+    AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"&Edit");
     return bar;
 }
 
 int main(int argc, char **argv)
 {
     WNDCLASSW wc = { 0 };
+    ACCEL accel = { FVIRTKEY | FCONTROL, 'C', 501 };
+    HACCEL haccel = CreateAcceleratorTableW(&accel, 1);
     HWND hwnd;
     MSG msg;
 
@@ -103,6 +109,7 @@ int main(int argc, char **argv)
 
     while (GetMessageW(&msg, NULL, 0, 0) > 0)
     {
+        if (TranslateAcceleratorW(hwnd, haccel, &msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
