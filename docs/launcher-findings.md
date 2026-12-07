@@ -19,7 +19,7 @@ How it was tested (2026-12-07):
 | EA app | 13.841.0.6354 | `EADesktop.exe` itself (`libcef.dll` beside it); children `EACefSubProcess.exe --type=…` | blank: `dark=0% colours=1` (flat navy) | **sign-in page drawn**: `colours=347`, no GPU process | **yes** |
 | Ubisoft Connect | installer of 2026-12-07 | `upc.exe` itself (`libcef.dll` beside it); children `UplayWebCore.exe --type=…` | blank: `dark=0% colours=1` (flat dark grey) | still blank: `upc.exe` doesn't pass its command line to CEF (it still starts `--type=gpu-process`) | no |
 | Battle.net | 2.54.0.18074 (Chrome 108) | `Battle.net.exe` (Qt window, CEF inside); children `Battle.net.exe --type=…` | the Qt half of "Battle.net Login" draws, the web half (the login form) stays one flat colour: `colours=82` in all | **login page drawn**: `colours=357`, no GPU process | **yes** |
-| Rockstar Games Launcher | not installed | not reached | not reached | not reached | no |
+| Rockstar Games Launcher | **BLOCKED** (owner action) | not reached | not reached | not reached | no |
 
 WEBVIEW2_ARGS: none
 
@@ -61,7 +61,10 @@ None of the launchers tested drew its sign-in through WebView2: the EA app, Ubis
 
 ### Rockstar Games Launcher
 
-- Installer: `Rockstar-Games-Launcher.exe`. Even with its `/silent` switch it opened its "Language select" page and waited; its next pages ask the user to accept Rockstar's licence agreement. Accepting an agreement is beyond what these tests may do on the owner's behalf, so it wasn't installed. No table entry. To test it, the owner would click through the installer once in a throwaway prefix.
+**BLOCKED, owner action:** the owner clicks through Rockstar's licence once in a throwaway setup.
+
+- Installer: `Rockstar-Games-Launcher.exe`. Even with its `/silent` switch it opened its "Language select" page and waited; its next pages ask the user to accept Rockstar's licence agreement. Accepting an agreement isn't something these tests do on the owner's behalf, so it wasn't installed and has no table entry yet.
+- Once it is installed, the same check applies: capture its window, list its processes, add `--in-process-gpu --disable-gpu-compositing` to its browser process by hand, and add a table row (with a `tests/launchers.sh` row) only if that draws it.
 
 ## Checked with the rule built in
 
@@ -72,4 +75,4 @@ After the table was built into the engine (local build of the commit that adds i
 
 ## What the rule does
 
-Patch 0002's table, in `CreateProcessInternalW`: when a program in the table (exe name, and its folder, in the path or the command line) is started without `--type=`, the table's switches it lacks are appended. `FERRY_LAUNCHER_CEF=off` turns off every entry but Steam's; Steam keeps `FERRY_STEAM_CEF`. A program not in the table, such as a game that ships `libcef.dll`, keeps its command line. `tests/launchers.sh` checks all of this.
+Patch 0002's table: when a program in the table (exe name, and its folder, in the path or the command line) is started without `--type=`, the table's switches it lacks are appended. `CreateProcessInternalW` does it when a launcher starts its browser process. When Wine starts the exe itself (`wine Battle.net.exe`, as Ferry does for a library entry), Wine's loader maps a same-arch exe without `CreateProcess` (`dlls/ntdll/unix/env.c`), so kernelbase's start-up (`init_startup_info`) adds them before the program reads its command line. `FERRY_LAUNCHER_CEF=off` turns off every entry but Steam's; Steam keeps `FERRY_STEAM_CEF`. A program not in the table, such as a game that ships `libcef.dll`, keeps its command line. `tests/launchers.sh` checks all of this.

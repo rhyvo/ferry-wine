@@ -4,9 +4,11 @@
 # that entry's switches appended; everything else keeps its command line.
 # Usage: tests/launchers.sh <ferry-wine-*-macos-x64.tar.xz | unpacked folder> <proclist.exe>
 # proclist.exe is tests/programs/proclist.c (64-bit). The test copies it under each image name into
-# each folder and starts it there through cmd /c, so through CreateProcess as a launcher starts its
-# browser (`wine x.exe` starts a console program like proclist.exe without it). It prints its own
-# command line as it got it.
+# each folder and starts it there, and it prints its own command line as it got it. It is started
+# both ways a launcher's browser process can start: from cmd /c, so through CreateProcess, as a
+# launcher starts it; and as `wine C:\…\<image>`, which Ferry uses: Wine's loader then maps a
+# same-arch exe itself, GUI or console, without CreateProcess (dlls/ntdll/unix/env.c), so the
+# switches must come from kernelbase's start-up.
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o proclist.exe tests/programs/proclist.c -lntdll
 set -euo pipefail
 
@@ -41,12 +43,14 @@ if ! { run_wine "$prefix" wineboot -u >"$log" 2>&1 && wait_wineserver "$prefix";
 fi
 
 # args_of <folder> <image> <args…>: copies proclist.exe to C:\<folder>\<image>, starts it from
-# cmd with <args…> and prints the arguments it got (its command line after the exe, spaces squeezed).
+# cmd (or directly with START=direct) with <args…> and prints the arguments it got (its command
+# line after the exe, spaces squeezed).
 args_of() {
     local folder=$1 image=$2 unix line; shift 2
     unix="$prefix/drive_c/${folder//\\//}"
     mkdir -p "$unix" && cp "$PROCLIST" "$unix/$image"
-    line=$(WINE_TIMEOUT=120 run_wine "$prefix" cmd /c "C:\\$folder\\$image" "$@" 2>/dev/null | tr -d '\r' |
+    local via=(cmd /c); [[ "${START:-}" == direct ]] && via=()
+    line=$(WINE_TIMEOUT=120 run_wine "$prefix" "${via[@]+"${via[@]}"}" "C:\\$folder\\$image" "$@" 2>/dev/null | tr -d '\r' |
         awk -F '\t' -v img="$image" 'tolower($2) == tolower(img) {print $3; exit}') || true
     [[ -n "$line" ]] || { echo "<no line for $image>"; return; }
     # drop the exe (quoted or not), then squeeze spaces
@@ -68,6 +72,8 @@ expect "Steam browser process" "$STEAM_SINGLE" "$steam" steamwebhelper.exe
 expect "Steam, a switch already there isn't added again" "--no-sandbox --disable-gpu --disable-gpu-compositing --single-process" "$steam" steamwebhelper.exe --no-sandbox
 expect "Steam child (--type=)" "--type=renderer" "$steam" steamwebhelper.exe --type=renderer
 expect "steamwebhelper.exe outside \\Steam\\bin\\cef\\" "" "Other\\bin" steamwebhelper.exe
+START=direct expect "Steam browser process started directly" "$STEAM_SINGLE" "$steam" steamwebhelper.exe
+START=direct expect "Steam child started directly" "--type=renderer" "$steam" steamwebhelper.exe --type=renderer
 FERRY_STEAM_CEF=inprocess expect "Steam, FERRY_STEAM_CEF=inprocess" "$STEAM_INPROCESS" "$steam" steamwebhelper.exe
 FERRY_STEAM_CEF=off expect "Steam, FERRY_STEAM_CEF=off" "" "$steam" steamwebhelper.exe
 FERRY_LAUNCHER_CEF=off expect "Steam, FERRY_LAUNCHER_CEF=off" "$STEAM_SINGLE" "$steam" steamwebhelper.exe
@@ -76,6 +82,7 @@ FERRY_LAUNCHER_CEF=off expect "Steam, FERRY_LAUNCHER_CEF=off" "$STEAM_SINGLE" "$
 mkdir -p "$prefix/drive_c/Games/Some Game" && : >"$prefix/drive_c/Games/Some Game/libcef.dll"
 expect "a game-named exe next to libcef.dll" "-windowed" "Games\\Some Game" SomeGame.exe -windowed
 expect "a game-named exe next to libcef.dll, no arguments" "" "Games\\Some Game" SomeGame.exe
+START=direct expect "a game-named exe next to libcef.dll, started directly" "-windowed" "Games\\Some Game" SomeGame.exe -windowed
 
 if (( ${#LAUNCHER_ROWS[@]} == 0 )); then
     echo "NOTE: no launcher rows in the table (docs/launcher-findings.md says why); Steam only"
@@ -83,6 +90,10 @@ fi
 for row in "${LAUNCHER_ROWS[@]+"${LAUNCHER_ROWS[@]}"}"; do
     IFS='|' read -r image folder switches <<<"$row"
     expect "$image browser process" "$switches" "$folder" "$image"
+    START=direct expect "$image browser process started directly" "$switches" "$folder" "$image"
+    START=direct expect "$image started directly with a switch already there" "--disable-gpu-compositing --in-process-gpu" "$folder" "$image" --disable-gpu-compositing
+    START=direct FERRY_LAUNCHER_CEF=off expect "$image started directly, FERRY_LAUNCHER_CEF=off" "" "$folder" "$image"
+    START=direct expect "$image elsewhere, started directly" "" "Elsewhere" "$image"
     expect "$image child (--type=)" "--type=gpu-process" "$folder" "$image" --type=gpu-process
     expect "$image elsewhere" "" "Elsewhere" "$image"
     FERRY_LAUNCHER_CEF=off expect "$image, FERRY_LAUNCHER_CEF=off" "" "$folder" "$image"

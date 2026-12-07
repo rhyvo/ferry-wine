@@ -21,7 +21,10 @@ switches it lacks:
 - Battle.net.exe under \Battle.net\ (Battle.net's browser process; its children are
   Battle.net.exe with --type=): --in-process-gpu --disable-gpu-compositing. Without them the
   web half of its login window stays blank; with them it shows the login page.
-FERRY_LAUNCHER_CEF=off turns off every rule but Steam's. A program that isn't in the table,
+A table program that Wine starts directly (`wine Battle.net.exe`: the loader maps a same-arch
+exe itself, without CreateProcess) gets the same switches from kernelbase's init_startup_info,
+before the program reads its command line; one whose parent's CreateProcess already added them
+is left alone. FERRY_LAUNCHER_CEF=off turns off every rule but Steam's. A program that isn't in the table,
 such as a game that embeds CEF, keeps its command line. Each time a rule fires it logs one WARN
 line (channel process) with the exe and mode; the full resulting command line is logged with
 WINEDEBUG=trace+process. docs/launcher-findings.md records what each launcher needed; the
@@ -32,7 +35,7 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 ---
 --- a/dlls/kernelbase/process.c
 +++ b/dlls/kernelbase/process.c
-@@ -520,6 +520,138 @@ done:
+@@ -520,6 +520,144 @@ done:
      return ret;
  }
  
@@ -152,11 +155,17 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
 +    for (i = 0; i < 4 && sw[i]; i++) len += wcslen( sw[i] ) + 1;
 +    if (!(ret = RtlAllocateHeap( GetProcessHeap(), 0, len * sizeof(WCHAR) ))) return NULL;
 +    wcscpy( ret, cmdline );
-+    for (i = 0; i < 4 && sw[i]; i++)
++    for (i = n = 0; i < 4 && sw[i]; i++)
 +    {
 +        if (cmdline_has_switch( cmdline, sw[i], FALSE )) continue;
 +        wcscat( ret, L" " );
 +        wcscat( ret, sw[i] );
++        n++;
++    }
++    if (!n)   /* it has them all already, e.g. its parent's CreateProcess added them */
++    {
++        RtlFreeHeap( GetProcessHeap(), 0, ret );
++        return NULL;
 +    }
 +    WARN( "launcher CEF rule applied to %s (%s=%s)\n", debugstr_w(rule->image),
 +          rule == cef_rules ? "FERRY_STEAM_CEF" : "FERRY_LAUNCHER_CEF", debugstr_w(mode) );
@@ -171,7 +180,7 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
  /**********************************************************************
   *           CreateProcessInternalW   (kernelbase.@)
   */
-@@ -560,6 +692,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
+@@ -560,6 +698,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH CreateProcessInternalW( HANDLE token, const WCHAR
          app_name = name;
      }
  
@@ -184,3 +193,28 @@ LGPL-2.1-or-later). This is Ferry's own implementation; no code is copied.
      /* Warn if unsupported features are used */
  
      if (flags & (IDLE_PRIORITY_CLASS | HIGH_PRIORITY_CLASS | REALTIME_PRIORITY_CLASS |
+@@ -1333,7 +1477,24 @@ static WCHAR *command_lineW;
+ void init_startup_info( RTL_USER_PROCESS_PARAMETERS *params )
+ {
+     ANSI_STRING ansi;
++    WCHAR *cmdline;
++    size_t len;
+ 
++    /* Ferry: a launcher's browser process that Wine started directly (`wine Battle.net.exe`) never
++     * went through CreateProcessInternalW, so it gets the launcher table's switches here, before
++     * the program reads its command line */
++    if (params->ImagePathName.Buffer && params->CommandLine.Buffer &&
++        (cmdline = launcher_cef_cmdline( params->ImagePathName.Buffer, params->CommandLine.Buffer )))
++    {
++        len = wcslen( cmdline ) * sizeof(WCHAR);
++        if (len < 0xfffe)
++        {
++            params->CommandLine.Buffer = cmdline;
++            params->CommandLine.Length = len;
++            params->CommandLine.MaximumLength = len + sizeof(WCHAR);
++        }
++        else RtlFreeHeap( GetProcessHeap(), 0, cmdline );
++    }
+     command_lineW = params->CommandLine.Buffer;
+     if (!RtlUnicodeStringToAnsiString( &ansi, &params->CommandLine, TRUE )) command_lineA = ansi.Buffer;
+ }
