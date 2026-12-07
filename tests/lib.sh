@@ -93,8 +93,8 @@ pids_of_prefix() {
     local prefix=$1 self=" " p
     # never this shell or its parents (a subshell may have cd'ed into the prefix); macOS's bash 3.2
     # has no BASHPID, so ask a child for its parent's pid
-    p=$(sh -c 'ps -o ppid= -p $PPID' | tr -d ' ')
-    while [[ -n "$p" && "$p" -gt 1 ]]; do self+="$p "; p=$(ps -o ppid= -p "$p" | tr -d ' '); done
+    p=$(sh -c 'ps -o ppid= -p $PPID' | tr -d ' ') || true
+    while [[ -n "$p" && "$p" -gt 1 ]]; do self+="$p "; p=$(ps -o ppid= -p "$p" | tr -d ' ') || p=; done
     {
         ps -axwwE -o pid=,command= | grep -E " WINEPREFIX=$prefix( |\$)" | awk '{print $1}'
         lsof -nP -w -u "$(id -u)" -F pn 2>/dev/null |
@@ -161,8 +161,14 @@ run_wine_watched() {
             echo "  == $p ${cmd:0:100}"
             sample "$p" 2 -mayDie >"$log.sample" 2>/dev/null || true
             cat "$log.sample" >>"$log.samples"
-            sed -n '/^Call graph:/,/^Total number in stack/p' "$log.sample" |
-                grep -E 'Thread_|ntdll\.so|wineserver|libsystem_kernel|win32u\.so' | grep -v '???' | sed 's/  */ /g' | head -n 150 || true
+            # the Unix-side frames; for the program itself the Windows frames too (??? [address]),
+            # which its symbols (llvm-nm) can name
+            if [[ "$cmd" == *"$1"* ]]; then
+                sed -n '/^Call graph:/,/^Total number in stack/p' "$log.sample" | sed 's/  */ /g' | head -n 400 || true
+            else
+                sed -n '/^Call graph:/,/^Total number in stack/p' "$log.sample" |
+                    grep -E 'Thread_|ntdll\.so|wineserver|libsystem_kernel|win32u\.so' | grep -v '???' | sed 's/  */ /g' | head -n 150 || true
+            fi
         done
         rm -f "$log.sample"
         stop_prefix_processes "$prefix"
