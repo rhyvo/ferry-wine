@@ -40,6 +40,7 @@ The Wine build that Ferry, a Mac app for Windows games, uses as its own engine: 
 | `0006-kernel32-tests-condvars-wait-for-threads.patch` | Test only, the engine doesn't change: Wine's kernel32 `sync` test waits for its condition-variable threads before running the same test again on the same SRW lock. It waited only 100 ms, so on a slow machine the first run's threads were still using the lock when the second run reset it, and the test failed ("should return TRUE on good wake") or hung. |
 | `0007-cw-rosetta-cpu.patch` | Under Rosetta 2: XGETBV is emulated (programs that check for AVX with it crashed on an invalid opcode), exceptions and direct system calls keep the program's MXCSR (floating-point rounding and denormal settings), and setting debug registers reports success instead of failing (anti-debug checks). From CodeWeavers' open-source Wine (CodeWeavers bugs 23427, 24256, 24265, 22131). |
 | `0008-cw-wow64-switch.patch` | Under Rosetta 2, 32-bit programs switch to 64-bit code and back with lcall/lretq instead of ljmp, which raced with thread suspension (random crashes and hangs). From CodeWeavers' open-source Wine (CodeWeavers bug 20760). |
+| `0009-cw-opengl-32bit-maps.patch` | A 32-bit program's GL buffer maps above 4 GB are mapped a second time below 4 GB (`mach_vm_remap`) instead of copied, so they are faster and persistent maps work. From CodeWeavers' open-source Wine (no bug number there). |
 
 ## Releases
 

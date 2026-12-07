@@ -6,3 +6,4 @@
 0006-kernel32-tests-condvars-wait-for-threads.patch
 0007-cw-rosetta-cpu.patch
 0008-cw-wow64-switch.patch
+0009-cw-opengl-32bit-maps.patch

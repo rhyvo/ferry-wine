@@ -1,0 +1,66 @@
+Subject: opengl32: Map 32-bit programs' GL buffers below 4 GB with mach_vm_remap instead of copying.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later). CodeWeavers' source marks this change
+with no bug number (an `#ifdef __APPLE__` block in wow64_map_buffer).
+
+When a 32-bit program maps a GL buffer and the driver's pointer is above 4 GB, upstream copies the
+buffer into low memory and back on unmap, and fails persistent maps (GL_MAP_PERSISTENT_BIT,
+"not supported"). On macOS the driver's pages are now mapped a second time into the buffer's low
+allocation with mach_vm_remap, so the program writes the driver's memory directly: no copies, and
+persistent maps work. 32-bit D3D8/9 games on wined3d's GL renderer and 32-bit GL games benefit.
+If the remap fails, the map fails with GL_OUT_OF_MEMORY, as in CodeWeavers' open-source Wine.
+---
+diff --git a/dlls/opengl32/unix_wgl.c b/dlls/opengl32/unix_wgl.c
+index 142eefb..7b52eff 100644
+--- a/dlls/opengl32/unix_wgl.c
++++ b/dlls/opengl32/unix_wgl.c
+@@ -30,6 +30,11 @@
+ 
+ #include <pthread.h>
+ 
++#ifdef __APPLE__
++#include <mach/mach.h>
++#include <mach/mach_vm.h>
++#endif
++
+ #include "ntstatus.h"
+ #include "windef.h"
+ #include "winbase.h"
+@@ -1666,6 +1671,37 @@ static void *wow64_map_buffer( TEB *teb, struct buffer *buffer, GLenum target, G
+         TRACE( "returning %p\n", buffer->map_ptr );
+         return buffer->map_ptr;
+     }
++#ifdef __APPLE__
++    else
++    {
++        /* Map the driver's pages a second time below 4 GB (mach_vm_remap) instead of copying
++         * them, which also works for persistent maps. From CodeWeavers' open-source Wine. */
++        vm_prot_t cur_protection, max_protection;
++        mach_vm_address_t lowaddr, base;
++        SIZE_T mapping_size;
++        kern_return_t kr;
++
++        base = (mach_vm_address_t)ptr & ~(mach_vm_address_t)PAGE_MASK;
++        mapping_size = (length + ((mach_vm_address_t)ptr - base) + PAGE_MASK) & ~(SIZE_T)PAGE_MASK;
++        TRACE( "base host address 0x%08llx, aligned size %zu\n", base, mapping_size );
++
++        if (!buffer_vm_alloc( teb, buffer, mapping_size )) goto unmap;
++
++        lowaddr = (UINT_PTR)buffer->vm_ptr;
++        if ((kr = mach_vm_remap( mach_task_self(), &lowaddr, mapping_size, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE,
++                                 mach_task_self(), base, FALSE, &cur_protection, &max_protection,
++                                 VM_INHERIT_DEFAULT )) != KERN_SUCCESS)
++        {
++            WARN( "failed to remap memory; Mach error %d\n", kr );
++            set_gl_error( teb, GL_OUT_OF_MEMORY );
++            goto unmap;
++        }
++
++        buffer->map_ptr = (void *)(UINT_PTR)(lowaddr + ((mach_vm_address_t)ptr - base));
++        TRACE( "remapped pointer %p (aligned size %zu) to address %p\n", ptr, mapping_size, buffer->map_ptr );
++        return buffer->map_ptr;
++    }
++#endif
+ 
+     if (access & GL_MAP_PERSISTENT_BIT)
+     {
