@@ -1,0 +1,54 @@
+Subject: services, wow64: Rosetta 2 timing fixes: longer service start timeout, no LDT entries.
+
+From CodeWeavers' open-source Wine 26.3 (LGPL 2.1 or later):
+- CodeWeavers bug 20218: services.exe waits 40 s instead of 10 s for a service to connect its
+  pipe; some services (the Rockstar Games Launcher's) take 20 s or more to start under Rosetta 2
+  and were killed as failed. The ServicesPipeTimeout registry value still overrides it.
+- CodeWeavers bugs 26470 and 26456: a 32-bit program setting LDT entries (16-bit segments, as some
+  old programs and installers do) hung under Rosetta 2. Under Rosetta (CPU brand "VirtualApple"),
+  wow64's NtSetLdtEntries now returns STATUS_NOT_IMPLEMENTED with a WARN instead.
+
+Changes from the version in CodeWeavers' open-source Wine: the Rosetta check is done once, and the message is a WARN.
+No automated test (a service that starts slowly, or a program setting LDT entries, shows it).
+---
+diff --git a/dlls/wow64/virtual.c b/dlls/wow64/virtual.c
+index 605abe1..8bf3f17 100644
+--- a/dlls/wow64/virtual.c
++++ b/dlls/wow64/virtual.c
+@@ -810,6 +810,21 @@ NTSTATUS WINAPI wow64_NtSetLdtEntries( UINT *args )
+     ULONG sel2 = get_ulong( &args );
+     ULONG entry2_low = get_ulong( &args );
+     ULONG entry2_high = get_ulong( &args );
++    static int rosetta = -1;
++
++    /* CodeWeavers bugs 26470 and 26456: 32-bit programs setting LDT entries (16-bit segments)
++     * hang under Rosetta 2; report it as not implemented there instead. */
++    if (rosetta == -1)
++    {
++        char buffer[64];
++        rosetta = !NtQuerySystemInformation( SystemProcessorBrandString, buffer, sizeof(buffer), NULL ) &&
++                  strstr( buffer, "VirtualApple" );
++    }
++    if (rosetta)
++    {
++        WARN( "not setting LDT entries under Rosetta 2\n" );
++        return STATUS_NOT_IMPLEMENTED;
++    }
+ 
+     return NtSetLdtEntries( sel1, entry1_low, entry1_high, sel2, entry2_low, entry2_high );
+ }
+diff --git a/programs/services/services.c b/programs/services/services.c
+index 127332c..fbd1aed 100644
+--- a/programs/services/services.c
++++ b/programs/services/services.c
+@@ -41,7 +41,9 @@ WINE_DEFAULT_DEBUG_CHANNEL(service);
+ 
+ struct scmdatabase *active_database;
+ 
+-DWORD service_pipe_timeout = 10000;
++/* CodeWeavers bug 20218: 40 s instead of 10 s; some services (the Rockstar Games Launcher's)
++ * take 20 s or more to start under Rosetta 2. The ServicesPipeTimeout registry value still wins. */
++DWORD service_pipe_timeout = 40000;
+ DWORD service_kill_timeout = 60000;
+ static DWORD default_preshutdown_timeout = 180000;
+ static DWORD autostart_delay = 120000;
