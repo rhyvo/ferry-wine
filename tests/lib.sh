@@ -147,13 +147,21 @@ wait_wineserver() {
 # run_wine_watched <seconds> <log> <prefix> <args…>: run_wine with its output in <log>. If it hasn't
 # ended after <seconds>, every thread of the prefix's Wine processes is sampled (macOS `sample`):
 # the full samples go to <log>.samples, the Unix-side frames (ntdll, wineserver, the kernel's
-# waits) are printed; then the prefix's processes are stopped and it returns 124.
+# waits) are printed, and with WATCH_BACKTRACE=1 winedbg's Windows backtraces of every thread; then
+# the prefix's processes are stopped and it returns 124.
 run_wine_watched() {
     local secs=$1 log=$2 prefix=$3 pid waited=0 code=0 p cmd; shift 3
     WINE_TIMEOUT=$((secs + 120)) run_wine "$prefix" "$@" >"$log" 2>&1 &
     pid=$!
     while kill -0 "$pid" 2>/dev/null && (( waited < secs )); do sleep 2; waited=$((waited + 2)); done
     if kill -0 "$pid" 2>/dev/null; then
+        if [[ -n "${WATCH_BACKTRACE:-}" ]]; then   # Windows-side backtraces (module+offset)
+            echo "  Windows backtraces (winedbg):"
+            (unset DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH WINEDLLOVERRIDES; export WINEPREFIX="$prefix" WINEDEBUG=-all
+             with_timeout 120 "$WINE" winedbg --command "backtrace all") 2>&1 | tr -d '\r' | tee "$log.winedbg" |
+                awk -v exe="${1##*\\}" '/^Backtracing/ { show = index($0, exe) > 0 } show && /^Backtracing|^ *=?>?[0-9]+ 0x/' |
+                head -n 600 || true
+        fi
         echo "  $*: no end after $secs s; where the prefix's threads are (full samples: $log.samples):"
         for p in $(pids_of_prefix "$prefix"); do
             cmd=$(ps -o command= -p "$p" 2>/dev/null) || continue

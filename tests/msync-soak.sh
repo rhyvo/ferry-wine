@@ -20,6 +20,7 @@ RUNS=${SOAK_RUNS:-25}
 FLAKY=$(sed -n "s/^FLAKY='\(.*\)'$/\1/p" "$HERE/conformance.sh")
 if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
 export WINEDEBUG=-all,err+sync,err+seh,err+server,err+module
+export WATCH_BACKTRACE=1   # a hung run also gets winedbg backtraces
 LOGS=${SOAK_LOGS:-$(mktemp -d "$TEST_TMP/ferry-wine-soak-logs.XXXXXX")}; mkdir -p "$LOGS"
 failed=0
 
@@ -29,7 +30,7 @@ soak_mode() {
     local mode=$1 prefix log arch ok flaky i code summary n f bad
     if [[ $mode == msync ]]; then export WINEMSYNC=1; else unset WINEMSYNC; fi
     new_prefix prefix
-    log="$prefix.log"; _cleanup_dirs+=("$log" "$log.samples")
+    log="$prefix.log"; _cleanup_dirs+=("$log" "$log.samples" "$log.winedbg")
     run_wine "$prefix" wineboot -u >"$log" 2>&1 && wait_wineserver "$prefix" || { echo "wineboot failed"; exit 1; }
     if [[ $mode == msync ]]; then grep -q '^msync: up and running' "$log" || { echo "FAIL: MSync not in use"; exit 1; }; fi
     for arch in x86_64 i386; do
@@ -38,7 +39,7 @@ soak_mode() {
         for i in $(seq 1 "$RUNS"); do
             code=0
             (cd "$prefix/drive_c/t/$arch" && run_wine_watched "${SOAK_TIMEOUT:-600}" "$log" "$prefix" "C:\\t\\$arch\\kernel32_test.exe" sync) || code=$?
-            summary=$(tr -d '\r' <"$log" | grep 'tests executed' | tail -n 1 | sed 's/^[0-9a-f]*://')
+            summary=$(tr -d '\r' <"$log" | grep 'tests executed' | tail -n 1 | sed 's/^[0-9a-f]*://') || true
             n=$(sed -n 's/.* \([0-9][0-9]*\) failures\{0,1\}), .*/\1/p' <<<"$summary")
             f=$(tr -d '\r' <"$log" | grep -E 'Test failed|Test succeeded inside todo' | grep -cE "$FLAKY" || true)
             bad=
@@ -50,6 +51,7 @@ soak_mode() {
                 [[ $mode == msync ]] && failed=1
                 cp "$log" "$LOGS/$mode-$arch-run$i.log"
                 [[ ! -f "$log.samples" ]] || mv "$log.samples" "$LOGS/$mode-$arch-run$i.samples"
+                [[ ! -f "$log.winedbg" ]] || mv "$log.winedbg" "$LOGS/$mode-$arch-run$i.winedbg"
                 echo "FAIL ($mode): $arch run $i: $bad (full log: $LOGS/$mode-$arch-run$i.log)"
                 tr -d '\r' <"$log" | grep -E 'Test failed|inside todo|err:|msync|exception|tests executed' | sort | uniq -c | sort -rn | head -n 25
             fi
