@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/media/ferry-wine-logo-v3.png" width="96" height="96" alt="Ferry's Wine Engine">
+<img src="docs/media/ferry-wine-logo-v2.png" width="96" height="96" alt="Ferry's Wine Engine">
 
 # Ferry's Wine Engine
 
