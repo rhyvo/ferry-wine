@@ -9,8 +9,9 @@ can't do everything the program asked, the Windows dialog shows as before, after
 - winemac.drv: MACDRV_REQUEST_PANEL / _PANEL_STATE / _PANEL_CANCEL on the request call of patch
   0023 (include/wine/macdrv_request.h). cocoa_panel.m shows an NSOpenPanel or NSSavePanel as a
   sheet on the owner when it is one of the program's top-level windows, otherwise on its own in
-  front (above the program's windows, also when their levels change later: adjustWindowLevels
-  calls macdrv_panel_levels_changed), with beginSheetModalForWindow:/beginWithCompletionHandler:,
+  front (while the program is active, above its windows, also when their levels change later:
+  adjustWindowLevels calls macdrv_panel_levels_changed; when the user switches to another app, back
+  at the normal level and not brought forward), with beginSheetModalForWindow:/beginWithCompletionHandler:,
   so no thread is blocked. Its accessory view has a "Show:" pop-up for the filters (the panel's
   delegate checks each file against the chosen filter's patterns) and the supported controls.
   Save: the extension is added to a name without one (the filter's "*.ext", else the default)
@@ -25,7 +26,8 @@ can't do everything the program asked, the Windows dialog shows as before, after
   buttons, combo boxes, radio button lists and text to the panel, sends OnTypeChange and OnFileOk
   (a veto shows the panel again) and sets its results, folder, file name and type index.
   GetOpenFileName's multi-select must stay in one folder (its result is one folder and names):
-  the panel's delegate refuses files from several folders. A hidden owner cancels the panel.
+  the panel's delegate refuses files from several folders. An owner hidden while its sheet is open
+  cancels the panel.
   Falls back on: hooks, templates, OFN_/FOS_CREATEPROMPT, old-style multi-select, other customize controls, an item
   filter, a start folder outside the file system, folder pickers with a callback, a root or
   files, a captured display, another panel open, no Mac driver.
@@ -182,7 +184,7 @@ index 57c8911..6db87ee 100644
   * Control IDs
   */
 diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
-index d8c64a2..6c0b6dd 100644
+index d8c64a2..518af3f 100644
 --- a/dlls/comdlg32/itemdlg.c
 +++ b/dlls/comdlg32/itemdlg.c
 @@ -19,6 +19,7 @@
@@ -345,7 +347,7 @@ index d8c64a2..6c0b6dd 100644
 +                value = MACDRV_PANEL_NONE;
 +                LIST_FOR_EACH_ENTRY(item, &ctrl->sub_items, cctrl_item, entry)
 +                {
-+                    if (!(item->cdcstate & CDCS_VISIBLE)) continue;
++                    if (!(item->cdcstate & CDCS_VISIBLE) || count == ARRAY_SIZE(labels)) continue;
 +                    if (has_selection && item->id == selected) value = count;
 +                    item_ids[i][count] = item->id;
 +                    labels[count++] = item->label;
@@ -368,8 +370,8 @@ index d8c64a2..6c0b6dd 100644
 +            break;
 +        }
 +
-+        /* the controls' values, the type chosen */
-+        for (i = 0; i < control_count; i++)
++        /* the controls' values (cancelled: as they were), the type chosen */
++        for (i = 0; hr == S_OK && i < control_count; i++)
 +        {
 +            UINT value = macpanel_value(p, i);
 +            ctrl = shown[i];
@@ -465,10 +467,10 @@ index d8c64a2..6c0b6dd 100644
  
 diff --git a/dlls/comdlg32/macpanel.c b/dlls/comdlg32/macpanel.c
 new file mode 100644
-index 0000000..f555902
+index 0000000..e8c249f
 --- /dev/null
 +++ b/dlls/comdlg32/macpanel.c
-@@ -0,0 +1,642 @@
+@@ -0,0 +1,646 @@
 +/*
 + * Mac Open and Save panels for the file dialogs (FERRY_MAC_PANELS=on)
 + *
@@ -734,7 +736,7 @@ index 0000000..f555902
 +    macdrv_request_func request;
 +    struct macdrv_panel_request *req;
 +    HWND helper, root = NULL;
-+    BOOL done = FALSE, quit = FALSE, chosen = FALSE, foreground = FALSE;
++    BOOL done = FALSE, quit = FALSE, chosen = FALSE, foreground = FALSE, owner_shown = FALSE;
 +    WPARAM quit_code = 0;
 +    struct macdrv_panel_state state;
 +    NTSTATUS status;
@@ -780,6 +782,7 @@ index 0000000..f555902
 +        if (pid == GetCurrentProcessId() && IsWindowEnabled(root))
 +        {
 +            foreground = GetForegroundWindow() == root;
++            owner_shown = IsWindowVisible(root);
 +            EnableWindow(root, FALSE);
 +        }
 +        else root = NULL;
@@ -787,15 +790,18 @@ index 0000000..f555902
 +
 +    while (!done)
 +    {
-+        /* a sheet goes away with a hidden owner: nobody could close it */
-+        if (p->owner && (!IsWindow(p->owner) || (root && !IsWindowVisible(root))))
++        /* a sheet goes away when its owner is hidden: nobody could close it. (An owner that wasn't
++           shown to begin with has a panel of its own, which stays.) */
++        if (p->owner && (!IsWindow(p->owner) || (owner_shown && !IsWindowVisible(root))))
 +        {
 +            TRACE("the owner %p is gone or hidden\n", p->owner);
 +            request(MACDRV_REQUEST_PANEL_CANCEL, &state, sizeof(state));
 +            break;
 +        }
 +        if (MsgWaitForMultipleObjectsEx(0, NULL, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT &&
-+            !request(MACDRV_REQUEST_PANEL_STATE, &state, sizeof(state)) && state.status != MACDRV_PANEL_OPEN)
++            ((status = request(MACDRV_REQUEST_PANEL_STATE, &state, sizeof(state))) == STATUS_SUCCESS ||
++             status == STATUS_BUFFER_TOO_SMALL /* chosen: the paths don't fit here */) &&
++            state.status != MACDRV_PANEL_OPEN)
 +        {
 +            done = TRUE;  /* closed, though its event hasn't come */
 +            break;
@@ -1186,7 +1192,7 @@ index f86ba6b..3cc0d09 100644
  	cocoa_window.m \
  	display.c \
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index b31691a..d318894 100644
+index b31691a..c0c61ee 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
 @@ -765,6 +765,8 @@ - (void) adjustWindowLevels:(BOOL)active
@@ -1194,16 +1200,16 @@ index b31691a..d318894 100644
              }
          }
 +
-+        macdrv_panel_levels_changed();  /* Ferry: a Mac panel of its own stays in front */
++        macdrv_panel_levels_changed(active);  /* Ferry: a Mac panel of its own stays in front */
      }
  
      - (void) adjustWindowLevels
 diff --git a/dlls/winemac.drv/cocoa_panel.m b/dlls/winemac.drv/cocoa_panel.m
 new file mode 100644
-index 0000000..1c4b277
+index 0000000..3325612
 --- /dev/null
 +++ b/dlls/winemac.drv/cocoa_panel.m
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,621 @@
 +/*
 + * MACDRV Mac Open and Save panels for Windows file dialogs
 + *
@@ -1439,15 +1445,21 @@ index 0000000..1c4b277
 +    }
 +
 +    /* Main thread: a panel of its own stays above the program's windows (a topmost fullscreen
-+       window's level is raised when the program is active, after the panel was shown). */
-+    - (void) keepInFront
++       window's level is raised when the program is active, after the panel was shown). While the
++       program is active it is also a modal panel's level at least, and in front; when the user
++       switches to another app it goes back to the normal level (unless the program's own windows
++       are above that) and isn't brought forward, so it doesn't float over the other app. */
++    - (void) keepInFront:(BOOL)active
 +    {
-+        NSInteger level = MAX(top_window_level() + 1, NSModalPanelWindowLevel);
++        NSInteger top = top_window_level(), level;
 +
-+        if (sheetWindow || status != MACDRV_PANEL_OPEN || [panel level] == level) return;
-+        TRACE("level %ld\n", (long)level);
++        if (sheetWindow || status != MACDRV_PANEL_OPEN) return;
++        if (active) level = MAX(top + 1, NSModalPanelWindowLevel);
++        else level = top > NSNormalWindowLevel ? top + 1 : NSNormalWindowLevel;
++        if ([panel level] == level) return;
++        TRACE("level %ld (%s)\n", (long)level, active ? "active" : "inactive");
 +        [panel setLevel:level];
-+        [panel orderFrontRegardless];
++        if (active) [panel orderFrontRegardless];
 +    }
 +
 +    /* Main thread: closes the panel as cancelled. */
@@ -1717,7 +1729,7 @@ index 0000000..1c4b277
 +                [panel beginWithCompletionHandler:handler];  /* it sets the panel's own level: set ours after */
 +                [controller tryToActivateIgnoringOtherApps:YES];
 +                [panel makeKeyAndOrderFront:nil];
-+                [wfp keepInFront];
++                [wfp keepInFront:[NSApp isActive]];
 +            }
 +            active_panel = wfp;
 +        }
@@ -1800,9 +1812,9 @@ index 0000000..1c4b277
 + *
 + * Main thread, after the program's window levels changed: a panel of its own stays in front.
 + */
-+void macdrv_panel_levels_changed(void)
++void macdrv_panel_levels_changed(int active)
 +{
-+    [active_panel keepInFront];
++    [active_panel keepInFront:active != 0];
 +}
 +
 +
@@ -1846,7 +1858,7 @@ index 2f41da2..aba356c 100644
  extern void check_retina_status(void);
  extern void init_user_driver(void);
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index ce5003d..6abef78 100644
+index ce5003d..c64ebbf 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
 @@ -623,4 +623,9 @@ extern int macdrv_post_notification(WineEventQueue *queue, void *hwnd, unsigned
@@ -1855,7 +1867,7 @@ index ce5003d..6abef78 100644
  
 +/* Mac Open and Save panels */
 +extern void macdrv_panel_window_closing(WineWindow *window);
-+extern void macdrv_panel_levels_changed(void);
++extern void macdrv_panel_levels_changed(int active);
 +
 +
  #endif  /* __WINE_MACDRV_COCOA_H */

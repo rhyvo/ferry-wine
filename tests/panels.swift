@@ -16,6 +16,7 @@
 //   panels.swift expand <pid> <folder>    list view: shows that folder's files under it
 //   panels.swift alert <pid>              prints the text of an alert sheet on the panel (exit 1: none)
 //   panels.swift dismiss <pid>            presses that alert's first button
+//   panels.swift frontmost                the frontmost app's pid
 //   panels.swift where <pid>              the folder the panel shows ("Where:" pop-up)
 //   panels.swift press <pid> <OK|Cancel>  presses the panel's Open/Save or Cancel button
 //   panels.swift windows <pid>            the app's windows on screen, front to back:
@@ -224,6 +225,8 @@ case ("dismiss", 2):
     guard let sheet = all(needPanel(args[1])).dropFirst().first(where: { role($0) == "AXSheet" }),
           let button = all(sheet).first(where: { role($0) == kAXButtonRole }) else { fail("no alert") }
     exit(press(button) ? 0 : 1)
+case ("frontmost", 1):
+    print(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
 case ("where", 2):
     // the folder the panel shows (its "Where:" pop-up)
     guard let popup = all(needPanel(args[1])).first(where: { ident($0) == "where popup" }) else { fail("no Where: pop-up") }
@@ -258,5 +261,5 @@ case ("layer", 3):
     }
     fail("window \(args[2]) isn't on screen")
 default:
-    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | view <pid> <icons|list> | expand <pid> <folder> | alert <pid> | dismiss <pid> | where <pid> | press <pid> <OK|Cancel> | windows <pid> | layer <pid> <title>")
+    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | view <pid> <icons|list> | expand <pid> <folder> | alert <pid> | dismiss <pid> | frontmost | where <pid> | press <pid> <OK|Cancel> | windows <pid> | layer <pid> <title>")
 }

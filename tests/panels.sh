@@ -253,6 +253,17 @@ for bits in 64 32; do
         [[ "$how" == *" window open-panel "* ]] && pass "$what: a panel of its own" || fail "$what: not a panel of its own ($how)"
         where=$(pn where "$pid" || true)
         [[ "$where" == Downloads ]] && pass "$what: no start folder given: the Mac's Downloads folder" || fail "$what: starts in \"$where\", not Downloads"
+        # the user switches to another app: the panel doesn't float over it, nor come forward; back
+        # in the program, it is in front again (only Finder is brought forward, nothing clicked)
+        panel_level() { pn windows "$pid" | awk '$4 != 640 && $5 > 100 {print $1; exit}'; }
+        open -a Finder; sleep 2
+        level=$(panel_level)
+        if [[ "$level" == 0 && "$(pn frontmost)" != "$pid" ]]; then pass "$what: another app in front: the panel at the normal level, not brought forward"
+        else fail "$what: another app in front: the panel's level is \"$level\", frontmost $(pn frontmost) (program $pid)"; fi
+        mb front "$pid" || true; sleep 2
+        level=$(panel_level)
+        if [[ -n "$level" ]] && (( level >= 8 )); then pass "$what: the program in front again: the panel in front (level $level)"
+        else fail "$what: the program in front again: the panel's level is \"$level\""; fi
         pn press "$pid" Cancel || true
         done_
         expect ret 0; expect err 0x0000
@@ -266,6 +277,24 @@ for bits in 64 32; do
         grep -qF "macpanel: fallback: another Mac panel is open" "$wine_log" && pass "$what: logged why" || fail "$what: no \"another Mac panel is open\" line"
         pn press "$pid" Cancel || true
         done_
+    else done_ 40; fi
+
+    what="$exe hidden-owner"
+    if start "$exe" hidden-owner on && panel_up; then
+        [[ "$how" == *" window open-panel "* ]] && pass "$what: an owner never shown: a panel of its own" || fail "$what: not a panel of its own ($how)"
+        sleep 2
+        if has_panel; then pass "$what: the panel stays open"; else fail "$what: the panel went away"; fi
+        pn goto "$pid" "$files/a.txt"; pn press "$pid" OK || true
+        done_
+        expect ret 1; expect file "$W\\a.txt"
+    else done_ 40; fi
+
+    what="$exe hide-owner"
+    if start "$exe" hide-owner on && panel_up; then
+        wait_until 15 logged "hiding the owner" || fail "$what: the program didn't hide its window"
+        if wait_until 10 no_panel; then pass "$what: owner hidden while its sheet was open: the panel went away"; else fail "$what: the panel is still open"; fi
+        done_ 20
+        expect ret 0; expect err 0x0000
     else done_ 40; fi
 
     what="$exe owner-closed"

@@ -18,6 +18,8 @@
  *   open-no-owner      GetOpenFileNameW without an owner window
  *   fullscreen-no-owner  its window covers the screen (topmost), then GetOpenFileNameW without an owner
  *   createprompt       GetOpenFileNameW with OFN_CREATEPROMPT (the Mac panel must not be used)
+ *   hidden-owner       GetOpenFileNameW whose owner is a window of its own that was never shown
+ *   hide-owner         GetOpenFileNameW; its window is hidden 6 seconds later, while it's open
  *   item-createprompt  IFileOpenDialog with FOS_CREATEPROMPT (the Mac panel must not be used)
  *   second             GetOpenFileNameW, and 5 seconds later, while it's open, another one
  *
@@ -146,6 +148,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             KillTimer(hwnd, 2);
             log_line("destroying the owner");
             DestroyWindow(hwnd);
+        }
+        if (wparam == 4)  /* hide-owner */
+        {
+            KillTimer(hwnd, 4);
+            log_line("hiding the owner");
+            ShowWindow(hwnd, SW_HIDE);
         }
         return 0;
     case WM_DESTROY:
@@ -362,6 +370,11 @@ static void run(void)
         ofn.hwndOwner = NULL;
     else if (!strcmp(mode, "createprompt"))
         ofn.Flags |= OFN_CREATEPROMPT;
+    else if (!strcmp(mode, "hidden-owner"))
+        ofn.hwndOwner = CreateWindowExW(0, L"FerryFileDialogTest", L"Ferry hidden owner", WS_OVERLAPPEDWINDOW,
+                                        100, 100, 300, 200, NULL, NULL, GetModuleHandleW(NULL), NULL);
+    else if (!strcmp(mode, "hide-owner"))
+        SetTimer(main_hwnd, 4, 6000, NULL);
 
     dialog_running = TRUE;
     ret = !strcmp(mode, "save-defext") ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
