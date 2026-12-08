@@ -821,7 +821,7 @@ index 0000000..19d5fbb
 +
 +#endif /* __WINE_MACDRV_REQUEST_H */
 diff --git a/programs/explorer/systray.c b/programs/explorer/systray.c
-index d662f21..ee387c5 100644
+index d662f21..5fcacfb 100644
 --- a/programs/explorer/systray.c
 +++ b/programs/explorer/systray.c
 @@ -27,6 +27,7 @@
@@ -880,7 +880,7 @@ index d662f21..ee387c5 100644
      if (!icon->info_text[0]) return FALSE;  /* no balloon */
      balloon_icon = icon;
      SetTimer( icon->window, BALLOON_CREATE_TIMER, BALLOON_CREATE_TIMEOUT, NULL );
-@@ -313,6 +330,60 @@ static void update_balloon( struct icon *icon )
+@@ -313,6 +330,58 @@ static void update_balloon( struct icon *icon )
      }
  }
  
@@ -888,12 +888,10 @@ index d662f21..ee387c5 100644
 +static NTSTATUS (CDECL *macdrv_request(void))( UINT code, void *data, UINT size )
 +{
 +    static NTSTATUS (CDECL *request)( UINT code, void *data, UINT size );
-+    static BOOL done;
 +    HMODULE module;
 +
-+    if (!done && (module = GetModuleHandleW( L"winemac.drv" )))
++    if (!request && (module = GetModuleHandleW( L"winemac.drv" )))
 +        request = (void *)GetProcAddress( module, "__wine_macdrv_request" );
-+    done = TRUE;
 +    return request;
 +}
 +
@@ -941,7 +939,7 @@ index d662f21..ee387c5 100644
  static void balloon_timer( struct icon *icon )
  {
      icon->info_text[0] = 0;  /* clear text now that balloon has been shown */
-@@ -582,6 +653,22 @@ static LRESULT WINAPI tray_icon_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPA
+@@ -582,6 +651,22 @@ static LRESULT WINAPI tray_icon_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPA
          case BALLOON_SHOW_TIMER: balloon_timer( icon ); break;
          }
          return 0;
@@ -964,7 +962,7 @@ index d662f21..ee387c5 100644
      }
  
      return DefWindowProcW( hwnd, msg, wparam, lparam );
-@@ -636,7 +723,7 @@ static void show_icon(struct icon *icon)
+@@ -636,7 +721,7 @@ static void show_icon(struct icon *icon)
  {
      TRACE( "id=0x%x, hwnd=%p\n", icon->id, icon->owner );
  
@@ -973,7 +971,7 @@ index d662f21..ee387c5 100644
  
      if (icon->display != ICON_DISPLAY_HIDDEN) return;  /* already displayed */
  
-@@ -735,17 +822,24 @@ static BOOL modify_icon( struct icon *icon, NOTIFYICONDATAW *nid )
+@@ -735,17 +820,24 @@ static BOOL modify_icon( struct icon *icon, NOTIFYICONDATAW *nid )
          if (icon->info_icon) DestroyIcon( icon->info_icon );
          icon->info_icon = CopyIcon( nid->hBalloonIcon );
  
@@ -1001,7 +999,7 @@ index d662f21..ee387c5 100644
  
      TRACE( "id=0x%x, hwnd=%p\n", nid->uID, nid->hWnd );
  
-@@ -765,9 +859,13 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
+@@ -765,9 +857,13 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
      icon->id     = nid->uID;
      icon->owner  = nid->hWnd;
      icon->display = ICON_DISPLAY_HIDDEN;
@@ -1016,7 +1014,7 @@ index d662f21..ee387c5 100644
      if (!icon->window) ERR( "Failed to create systray icon window\n" );
  
      list_add_tail(&icon_list, &icon->entry);
-@@ -779,6 +877,16 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
+@@ -779,6 +875,16 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
  static BOOL delete_icon( struct icon *icon )
  {
      hide_icon( icon );
@@ -1033,7 +1031,7 @@ index d662f21..ee387c5 100644
      list_remove( &icon->entry );
      DestroyWindow( icon->tooltip );
      DestroyWindow( icon->window );
-@@ -843,6 +951,18 @@ static void sync_taskbar_buttons(void)
+@@ -843,6 +949,18 @@ static void sync_taskbar_buttons(void)
      }
  }
  
@@ -1052,7 +1050,7 @@ index d662f21..ee387c5 100644
  static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
  {
      struct icon *icon = NULL;
-@@ -909,18 +1029,21 @@ static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
+@@ -909,18 +1027,21 @@ static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
                                        icon_data, icon_data + cbMaskBits);
      }
      /* try forwarding to the display driver first */

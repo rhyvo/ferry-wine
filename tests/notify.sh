@@ -81,50 +81,54 @@ stop() {
     mb close "$pid" "Ferry balloon test" || true
     wait_until 20 logged DONE || echo "  (the program didn't log DONE)"
 }
-logged() { grep -qx "$1" "$log" 2>/dev/null; }
+logged() { [[ -f "$log" ]] && tr -d '\r' <"$log" | grep -qx "$1"; }   # the log has CRLF line ends
 frontmost_is() { [[ "$(nc frontmost)" == "$1" ]]; }
 
 # 1. FERRY_MAC_NOTIFICATIONS=on, 64- and 32-bit: a Mac notification, clicked.
 for exe in balloontest64.exe balloontest32.exe; do
     [[ "$permission" == granted ]] || break
     start "$exe" on || continue
-    finder=$(pgrep -x Finder | head -n 1)
-    mb front "$finder" || true   # so the click has to bring the program forward
-    if wait_until 30 nc find "Ferry test"; then
-        desc=$(nc find "Ferry test" | head -n 1)
-        echo "  notification: $desc"
-        if [[ "$desc" == *"Ferry Wine"* ]]; then pass "$exe: a Mac notification \"Ferry test\" from Ferry Wine"
-        else fail "$exe: the notification doesn't name Ferry Wine ($desc)"; fi
-        sleep 4   # Wine's balloon would be up by now (it waits 2 s)
-        if logged WINE_BALLOON; then fail "$exe: Wine's balloon showed too"; else pass "$exe: no Wine balloon"; fi
-        logged NIN_BALLOONSHOW && pass "$exe: NIN_BALLOONSHOW" || fail "$exe: no NIN_BALLOONSHOW"
+    open -a Finder   # so the click has to bring the program forward
+    center=
+    if ! wait_until 15 nc find "Ferry test"; then
+        # not on screen as a banner (Notification Center only, as with banners turned off): look there
+        nc center && center=1
+    fi
+    if desc=$(nc find "Ferry test"); then
+        echo "  notification: $(head -n 1 <<<"$desc")"
+        if [[ "$desc" == "Ferry Wine, Ferry test, Hello"* ]]; then pass "$exe: a Mac notification \"Ferry test\" from Ferry Wine"
+        else fail "$exe: the notification isn't Ferry Wine's \"Ferry test\" ($desc)"; fi
         nc press "Ferry test" || true
+        [[ -z "$center" ]] || nc center
         if wait_until 15 logged NIN_BALLOONUSERCLICK; then pass "$exe: the click sent NIN_BALLOONUSERCLICK"
         else fail "$exe: no NIN_BALLOONUSERCLICK after the click"; fi
-        if wait_until 10 frontmost_is "$pid"; then pass "$exe: the click brought its window to the front"
+        if wait_until 10 frontmost_is "$pid"; then pass "$exe: the click brought the program to the front"
         else fail "$exe: after the click the frontmost app is $(nc frontmost), not the program ($pid)"; fi
+        logged NIN_BALLOONSHOW && pass "$exe: NIN_BALLOONSHOW" || fail "$exe: no NIN_BALLOONSHOW"
+        if logged WINE_BALLOON; then fail "$exe: Wine's balloon showed too"; else pass "$exe: no Wine balloon"; fi
     else
+        [[ -z "$center" ]] || nc center
         fail "$exe: no Mac notification \"Ferry test\" appeared"
     fi
     stop
 done
 
 # 2. FERRY_MAC_NOTIFICATIONS=on without permission: Wine's balloon (and the first one asks).
-if [[ "$permission" != granted ]]; then
-    start balloontest64.exe on && {
-        if wait_until 20 logged WINE_BALLOON; then pass "permission $permission: Wine's balloon showed instead"
-        else fail "permission $permission: Wine's balloon didn't show"; fi
-        stop
-    }
-fi
-
 # 3. Unset: Wine's balloon, no Mac notification.
-start balloontest64.exe && {
-    if wait_until 20 logged WINE_BALLOON; then pass "unset: Wine's balloon showed"
-    else fail "unset: Wine's balloon didn't show"; fi
-    if nc find "Ferry test" >/dev/null; then fail "unset: a Mac notification showed"; else pass "unset: no Mac notification"; fi
-    stop
-}
+for exe in balloontest64.exe balloontest32.exe; do
+    if [[ "$permission" != granted ]] && start "$exe" on; then
+        if wait_until 20 logged WINE_BALLOON; then pass "$exe, permission $permission: Wine's balloon showed instead"
+        else fail "$exe, permission $permission: Wine's balloon didn't show"; fi
+        stop
+    fi
+    if start "$exe"; then
+        if wait_until 20 logged WINE_BALLOON; then pass "$exe, unset: Wine's balloon showed"
+        else fail "$exe, unset: Wine's balloon didn't show"; fi
+        if nc find "Ferry test" >/dev/null; then fail "$exe, unset: a Mac notification showed"
+        else pass "$exe, unset: no Mac notification"; fi
+        stop
+    fi
+done
 
 stop_prefix_processes "$prefix"
 case "$permission" in

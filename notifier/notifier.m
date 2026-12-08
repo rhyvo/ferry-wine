@@ -56,6 +56,7 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
     BOOL asking;              /* macOS's permission question is on screen */
     NSMutableSet *mine;       /* identifiers of the notifications this copy posted */
     NSDate *yieldUntil;       /* after a click: hand the activation to the Wine app asking for it */
+    NSRunningApplication *yieldTo;
 }
 @end
 
@@ -107,6 +108,12 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
     [NSApp terminate:nil];
 }
 
+/* after a moment, so a removal just asked for reaches macOS */
+- (void)quitSoon
+{
+    [self performSelector:@selector(quit) withObject:nil afterDelay:1];
+}
+
 /* stdin, on its own thread; each request is handled on the main thread */
 - (void)readInput
 {
@@ -123,7 +130,7 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
     free(line);
     dispatch_async(dispatch_get_main_queue(), ^{
         inputEnded = YES;
-        if (!asking) [self quit];
+        if (!asking) [self quitSoon];
     });
 }
 
@@ -168,7 +175,7 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
                       completionHandler:^(BOOL granted, NSError *error) {
         dispatch_async(dispatch_get_main_queue(), ^{
             asking = NO;
-            if (inputEnded) [self quit];
+            if (inputEnded) [self quitSoon];
         });
     }];
 }
@@ -216,6 +223,7 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
     {
         action = @"clicked";
         yieldUntil = [NSDate dateWithTimeIntervalSinceNow:5];
+        yieldTo = nil;
     }
     if ([mine containsObject:ident]) [self respond:action to:ident];
     else
@@ -232,16 +240,27 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
         [self respond:action to:ident];
 }
 
-/* A Wine app asks the active app to let it come forward (the program whose notification was clicked). */
+/* A Wine app asks the active app to let it come forward: the program whose notification was clicked.
+   macOS makes this app active after the click, often only after the program asked, so the
+   activation is handed over when both have happened. */
 - (void)wineAppWillActivate:(NSNotification *)note
 {
-    NSRunningApplication *app;
-
     if (!yieldUntil || [yieldUntil timeIntervalSinceNow] < 0) return;
-    if (!(app = [NSRunningApplication runningApplicationWithProcessIdentifier:[note.userInfo[@"ActivatingAppPID"] intValue]]))
-        return;
-    [NSApp yieldActivationToApplication:app];
-    [app activateFromApplication:[NSRunningApplication currentApplication] options:0];
+    yieldTo = [NSRunningApplication runningApplicationWithProcessIdentifier:[note.userInfo[@"ActivatingAppPID"] intValue]];
+    if (NSApp.isActive) [self yield];
+}
+
+- (void)applicationDidBecomeActive:(NSNotification *)note
+{
+    if (yieldTo && [yieldUntil timeIntervalSinceNow] >= 0) [self yield];
+}
+
+- (void)yield
+{
+    [NSApp yieldActivationToApplication:yieldTo];
+    [yieldTo activateFromApplication:[NSRunningApplication currentApplication] options:0];
+    yieldTo = nil;
+    yieldUntil = nil;
 }
 
 - (void)userNotificationCenter:(UNUserNotificationCenter *)center

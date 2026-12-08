@@ -229,10 +229,11 @@ codesign --force --deep --sign - "$LIB/GStreamer.framework"
 
 echo "==> Notifier app (Mac notifications, patch 0023; notifier/notifier.m)"
 # Wine's processes can't post Mac notifications (macOS allows only app bundles), so the Mac driver
-# has this app post them; macOS shows them, and asks for permission, as "Ferry Wine".
+# has this app post them; macOS shows them, and asks for permission, as "Ferry Wine". Universal:
+# macOS 27 warns that an Intel-only app "will not open in macOS 28".
 NOTIFIER="$APP/Contents/Helpers/Ferry Wine.app"
 mkdir -p "$NOTIFIER/Contents/MacOS"
-xcrun clang -arch x86_64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall \
+xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall \
     -framework Cocoa -framework UserNotifications \
     -o "$NOTIFIER/Contents/MacOS/Ferry Wine" "$ROOT/notifier/notifier.m"
 cat > "$NOTIFIER/Contents/Info.plist" <<EOF

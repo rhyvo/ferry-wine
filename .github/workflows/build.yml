@@ -164,6 +164,9 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/vkcheck.exe" tests/programs/vkcheck.c
           # tests/menubar.sh is manual (it needs a display and Accessibility); this only checks menutest.c builds.
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
+          # tests/notify.sh is manual too (a display, Accessibility, notification permission): balloontest.c builds.
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest.exe" tests/programs/balloontest.c
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest32.exe" tests/programs/balloontest.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress32.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/leakcheck.exe" tests/programs/leakcheck.c

@@ -5,6 +5,8 @@
 //                                 description contains <text> (exits 1 if there is none)
 //   notify.swift press <text>     clicks the first such notification
 //   notify.swift frontmost        prints the pid of the frontmost app
+//   notify.swift center           opens or closes Notification Center (Globe-N), where notifications
+//                                 that are no longer (or never were) on screen as banners are
 import AppKit
 import ApplicationServices
 
@@ -45,7 +47,16 @@ case ("press", 2):
     exit(AXUIElementPerformAction(n, kAXPressAction as CFString) == .success ? 0 : 1)
 case ("frontmost", 1):
     print(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
+case ("center", 1):
+    let source = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] {
+        let event = CGEvent(keyboardEventSource: source, virtualKey: 45 /* N */, keyDown: down)!
+        event.flags = .maskSecondaryFn
+        event.post(tap: .cghidEventTap)
+        usleep(50_000)
+    }
+    usleep(1_500_000)
 default:
-    FileHandle.standardError.write("Usage: notify.swift find <text> | press <text> | frontmost\n".data(using: .utf8)!)
+    FileHandle.standardError.write("Usage: notify.swift find <text> | press <text> | frontmost | center\n".data(using: .utf8)!)
     exit(2)
 }
