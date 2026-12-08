@@ -100,12 +100,43 @@ index 15c6f80..b31691a 100644
  /***********************************************************************
   *              macdrv_beep
   *
+diff --git a/dlls/winemac.drv/cocoa_event.m b/dlls/winemac.drv/cocoa_event.m
+index e397d46..ce99ba7 100644
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -681,6 +681,26 @@ void macdrv_release_event(macdrv_event *event)
+ }
+ }
+ 
++/***********************************************************************
++ *              macdrv_post_request_event
++ *
++ * Ferry: queues a REQUEST_EVENT on the queue of the thread that made a request
++ * (include/wine/macdrv_request.h). That thread posts msg to hwnd, with wparam = event, and brings
++ * the program of window activate forward first (if not NULL). Any thread may call it.
++ */
++void macdrv_post_request_event(WineEventQueue *queue, void *hwnd, unsigned int msg, unsigned int event,
++                               void *activate)
++{
++    macdrv_event *request_event = macdrv_create_event(REQUEST_EVENT, nil);
++
++    request_event->request_event.hwnd = hwnd;
++    request_event->request_event.msg = msg;
++    request_event->request_event.event = event;
++    request_event->request_event.activate = activate;
++    [queue postEvent:request_event];
++    macdrv_release_event(request_event);
++}
++
+ /***********************************************************************
+  *              macdrv_create_query
+  */
 diff --git a/dlls/winemac.drv/cocoa_notify.m b/dlls/winemac.drv/cocoa_notify.m
 new file mode 100644
-index 0000000..840ad1a
+index 0000000..54440cd
 --- /dev/null
 +++ b/dlls/winemac.drv/cocoa_notify.m
-@@ -0,0 +1,335 @@
+@@ -0,0 +1,366 @@
 +/*
 + * MACDRV Mac notifications, posted by Ferry Wine's notifier app
 + *
@@ -160,6 +191,9 @@ index 0000000..840ad1a
 +    NSString *awaited;              /* the identifier whose answer is awaited */
 +    NSDictionary *answer;
 +    dispatch_semaphore_t answered;
++    BOOL silent;                    /* it didn't answer the last request: fail at once until it
++                                       says something again */
++    NSMutableSet *late;             /* posts that got no answer: taken away if they come after all */
 +}
 +@end
 +
@@ -174,6 +208,7 @@ index 0000000..840ad1a
 +            posted = [[NSMutableDictionary alloc] init];
 +            requestLock = [[NSLock alloc] init];
 +            answered = dispatch_semaphore_create(0);
++            late = [[NSMutableSet alloc] init];
 +        }
 +        return self;
 +    }
@@ -240,8 +275,13 @@ index 0000000..840ad1a
 +            return NO;
 +        }
 +        task = newTask;
++        silent = NO;
++        /* our ends of its pipes (NSTask closed its ends here): not for Wine's later child processes,
++           or the notifier would miss the end of its input when this process ends */
 +        input = dup(inPipe.fileHandleForWriting.fileDescriptor);
++        fcntl(input, F_SETFD, FD_CLOEXEC);
 +        fcntl(input, F_SETNOSIGPIPE, 1);
++        fcntl(outPipe.fileHandleForReading.fileDescriptor, F_SETFD, FD_CLOEXEC);
 +        [inPipe.fileHandleForWriting closeFile];
 +        TRACE("started the notifier, pid %d\n", task.processIdentifier);
 +        return YES;
@@ -259,6 +299,7 @@ index 0000000..840ad1a
 +            input = -1;
 +            [output setLength:0];
 +            for (NSString *ident in [posted allKeys]) [self forget:ident];
++            [late removeAllObjects];
 +            if (awaited) dispatch_semaphore_signal(answered);
 +        }
 +    }
@@ -309,10 +350,10 @@ index 0000000..840ad1a
 +    {
 +        NSString *ident;
 +        NSArray *record;
-+        macdrv_event *event;
 +        BOOL clicked;
 +
 +        TRACE("notifier: %s\n", [[message description] UTF8String]);
++        silent = NO;
 +        if ((ident = message[@"posted"]))
 +        {
 +            if ([ident isEqual:awaited])
@@ -321,19 +362,22 @@ index 0000000..840ad1a
 +                answer = [message retain];
 +                dispatch_semaphore_signal(answered);
 +            }
++            else if ([late containsObject:ident])
++            {
++                /* the caller showed Wine's balloon instead; unless a later post replaced it */
++                [late removeObject:ident];
++                if ([message[@"ok"] boolValue] && !posted[ident]) [self send:@{@"remove": ident}];
++            }
 +            return;
 +        }
 +
 +        clicked = (ident = message[@"clicked"]) != nil;
 +        if (!clicked && !(ident = message[@"dismissed"])) return;
 +        if (!(record = posted[ident])) return;
-+        event = macdrv_create_event(REQUEST_EVENT, nil);
-+        event->request_event.hwnd = (void*)[record[1] unsignedLongValue];
-+        event->request_event.msg = [record[2] unsignedIntValue];
-+        event->request_event.event = clicked ? MACDRV_EVENT_NOTIFY_CLICKED : MACDRV_EVENT_NOTIFY_DISMISSED;
-+        event->request_event.activate = clicked ? (void*)[record[3] unsignedLongValue] : NULL;
-+        [(WineEventQueue*)[record[0] pointerValue] postEvent:event];
-+        macdrv_release_event(event);
++        macdrv_post_request_event((WineEventQueue*)[record[0] pointerValue], (void*)[record[1] unsignedLongValue],
++                                  [record[2] unsignedIntValue],
++                                  clicked ? MACDRV_EVENT_NOTIFY_CLICKED : MACDRV_EVENT_NOTIFY_DISMISSED,
++                                  clicked ? (void*)[record[3] unsignedLongValue] : NULL);
 +        [self forget:ident];
 +    }
 +
@@ -346,6 +390,7 @@ index 0000000..840ad1a
 +           owner:(void*)owner
 +    {
 +        NSString *ident = [WineNotifier identifierFor:hwnd];
++        NSArray *previous;
 +        NSDictionary *reply;
 +        int ret;
 +
@@ -357,7 +402,14 @@ index 0000000..840ad1a
 +                [requestLock unlock];
 +                return MACDRV_NOTIFY_NO_NOTIFIER;
 +            }
-+            [self forget:ident];
++            if (silent)
++            {
++                TRACE("%s: the notifier hasn't answered since its last timeout\n", [ident UTF8String]);
++                [requestLock unlock];
++                return MACDRV_NOTIFY_FAILED;
++            }
++            /* the previous notification of hwnd stays on screen until this one replaces it */
++            previous = [[posted[ident] retain] autorelease];
 +            posted[ident] = @[[NSValue valueWithPointer:[queue retain]], @((unsigned long)hwnd), @(msg),
 +                              @((unsigned long)owner)];
 +            awaited = ident;
@@ -376,11 +428,21 @@ index 0000000..840ad1a
 +            reply = [[answer retain] autorelease];
 +            awaited = nil;
 +            if ([reply[@"ok"] boolValue])
++            {
++                if (previous) [(WineEventQueue*)[previous[0] pointerValue] release];
 +                ret = MACDRV_NOTIFY_POSTED;
++            }
 +            else
 +            {
-+                if (!reply) [self send:@{@"remove": ident}];  /* in case it comes late */
 +                [self forget:ident];
++                if (previous && task) posted[ident] = previous;  /* still on screen, still clickable */
++                else if (previous) [(WineEventQueue*)[previous[0] pointerValue] release];
++                if (!reply && task)
++                {
++                    WARN("the notifier didn't answer in %g s\n", reply_timeout);
++                    silent = YES;
++                    [late addObject:ident];
++                }
 +                ret = [reply[@"why"] isEqual:@"denied"] || [reply[@"why"] isEqual:@"asking"] ?
 +                      MACDRV_NOTIFY_NOT_ALLOWED : MACDRV_NOTIFY_FAILED;
 +            }
@@ -545,7 +607,7 @@ index a77e891..2f41da2 100644
  extern void check_retina_status(void);
  extern void init_user_driver(void);
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index 188015e..bfb9f86 100644
+index 188015e..f5f96c8 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
 @@ -291,6 +291,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
@@ -569,7 +631,16 @@ index 188015e..bfb9f86 100644
          struct {
              WineStatusItem     *item;
              int                 button;
-@@ -600,4 +607,18 @@ extern void macdrv_get_input_source_info(CFDataRef* uchr,CGEventSourceKeyboardTy
+@@ -467,6 +474,8 @@ extern int macdrv_copy_event_from_queue(WineEventQueue *queue,
+ extern int macdrv_register_hot_key(WineEventQueue *queue, unsigned int vkey, unsigned int mod_flags,
+                                    unsigned int keycode, unsigned int modifiers);
+ extern void macdrv_unregister_hot_key(WineEventQueue *queue, unsigned int vkey, unsigned int mod_flags);
++extern void macdrv_post_request_event(WineEventQueue *queue, void *hwnd, unsigned int msg, unsigned int event,
++                                      void *activate);
+ 
+ 
+ /* window */
+@@ -600,4 +609,18 @@ extern void macdrv_get_input_source_info(CFDataRef* uchr,CGEventSourceKeyboardTy
  extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);
  
  
@@ -589,10 +660,10 @@ index 188015e..bfb9f86 100644
 +
  #endif  /* __WINE_MACDRV_COCOA_H */
 diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
-index e6bebaa..c49e70f 100644
+index e6bebaa..7900b2f 100644
 --- a/dlls/winemac.drv/macdrv_main.c
 +++ b/dlls/winemac.drv/macdrv_main.c
-@@ -666,10 +666,33 @@ static NTSTATUS macdrv_quit_result(void *arg)
+@@ -666,10 +666,34 @@ static NTSTATUS macdrv_quit_result(void *arg)
  }
  
  
@@ -603,6 +674,7 @@ index e6bebaa..c49e70f 100644
 +    void *data = param_ptr(params->data);
 +
 +    TRACE("code %u size %u\n", params->code, params->size);
++    if (!data) return STATUS_INVALID_PARAMETER;
 +    switch (params->code)
 +    {
 +    case MACDRV_REQUEST_NOTIFY:
@@ -626,7 +698,7 @@ index e6bebaa..c49e70f 100644
  };
  
  C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
-@@ -696,6 +719,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+@@ -696,6 +720,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
  {
      wow64_init,
      macdrv_quit_result,
@@ -750,10 +822,10 @@ index a10b3f4..f0e3653 100644
  	wine/mscvpdb.h \
 diff --git a/include/wine/macdrv_request.h b/include/wine/macdrv_request.h
 new file mode 100644
-index 0000000..19d5fbb
+index 0000000..34f0a72
 --- /dev/null
 +++ b/include/wine/macdrv_request.h
-@@ -0,0 +1,66 @@
+@@ -0,0 +1,69 @@
 +/*
 + * Requests to the Mac driver from Wine's Windows-side modules
 + *
@@ -789,7 +861,10 @@ index 0000000..19d5fbb
 + * (no pointers, handles as UINT32), so 32-bit programs use it unchanged.
 + *
 + * Later events (a click...) are posted to the window the request names:
-+ * PostMessage( hwnd, msg, MACDRV_EVENT_*, 0 ), on that window's thread's message queue. */
++ * PostMessage( hwnd, msg, MACDRV_EVENT_*, 0 ). They go through the Mac event queue of the thread
++ * that made the request (Cocoa's threads can't post Windows messages), so that thread must keep
++ * processing messages and outlive the request, or its events are lost. The driver side queues
++ * them with macdrv_post_request_event (cocoa_event.m). */
 +
 +enum macdrv_request_code
 +{

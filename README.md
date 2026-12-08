@@ -106,7 +106,7 @@ It helps to include your Mac model, macOS version, the engine version, the progr
 | [MSync](docs/msync.md) | How MSync works, where it comes from, and its limits |
 | [CodeWeavers' changes](docs/codeweavers-changes-catalog.md) | What CodeWeavers' open-source Wine adds over Wine, and which changes this engine takes |
 | [Steam's window](docs/steam-window-findings.md) | Why Steam's windows stayed black, and the fix |
-| [Testing](docs/testing.md) | The engine's tests |
+| [Testing](docs/testing.md) | The engine's tests (`tests/notify.sh` needs notification permission for "Ferry Wine", given by hand once per Mac: click Allow when macOS asks) |
 | [Building](docs/building.md) | What's in this repository, releases, how CI builds it, and building on a Mac |
 | [Licences](docs/licenses.md) | The engine's licence, and every bundled library's |
 

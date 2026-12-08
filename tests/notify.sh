@@ -131,6 +131,13 @@ for exe in balloontest64.exe balloontest32.exe; do
 done
 
 stop_prefix_processes "$prefix"
+# A notifier still asking macOS's question keeps running: leave its app on disk, or the answer has
+# no app to go to (macOS then still reports "undecided").
+if pgrep -f "$notifier/Contents/MacOS/Ferry Wine" >/dev/null; then
+    keep=()
+    for d in "${_cleanup_dirs[@]}"; do [[ "$notifier" == "$d"/* ]] && echo "Left in place while macOS asks: $d" || keep+=("$d"); done
+    _cleanup_dirs=("${keep[@]}")
+fi
 case "$permission" in
     granted) ;;
     undecided|asking)
