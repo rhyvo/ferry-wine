@@ -167,6 +167,9 @@ jobs:
           # tests/notify.sh is manual too (a display, Accessibility, notification permission): balloontest.c builds.
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest.exe" tests/programs/balloontest.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest32.exe" tests/programs/balloontest.c
+          # tests/panels.sh is manual too (a display, Accessibility): filedlgtest.c builds.
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -municode -mwindows -o "$RUNNER_TEMP/filedlgtest.exe" tests/programs/filedlgtest.c -lcomdlg32 -lole32 -lshell32 -luuid
+          /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -municode -mwindows -o "$RUNNER_TEMP/filedlgtest32.exe" tests/programs/filedlgtest.c -lcomdlg32 -lole32 -lshell32 -luuid
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/syncstress32.exe" tests/programs/syncstress.c
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o "$RUNNER_TEMP/leakcheck.exe" tests/programs/leakcheck.c

@@ -10,8 +10,8 @@
 #   - open-multi: the folder, then each name, NUL-separated; save-defext: Z:\…\notes.txt;
 #   - open-small-buffer: FALSE, FNERR_BUFFERTOOSMALL and the size needed;
 #   - item-open: the check box's value; item-folder, browse-folder: the folder;
-#   - ansi: GetOpenFileNameA on "Résumé ✓.txt": the name in the program's code page (é intact; ✓,
-#     which code page 1252 hasn't, as "?"; all of it with a UTF-8 code page);
+#   - ansi: GetOpenFileNameA on "Résumé ✓.txt": the name in the program's code page (é intact and ✓,
+#     which code page 1252 hasn't, as "?"; with the UTF-8 code page, from a manifest, all of it);
 #   - open-no-owner: a panel of its own; second: a dialog asked for while the Mac panel is open is
 #     the Windows one; owner-closed: the owner destroyed while the panel is open cancels it;
 #   - hook, customize-edit, fullscreen (display captured): the Windows dialog, in front, and the
@@ -69,6 +69,21 @@ WINE_TIMEOUT=300 run_wine "$prefix" wineboot -u >"$prefix.wineboot.log" 2>&1 && 
 _cleanup_dirs+=("$prefix.wineboot.log" "$prefix.filedlgtest.log")
 cp "$2" "$prefix/drive_c/filedlgtest64.exe"
 cp "$3" "$prefix/drive_c/filedlgtest32.exe"
+# the same programs with the UTF-8 code page (a manifest beside them, as Windows 10 allows), so the
+# A call can carry every character
+for bits in 64 32; do
+    cp "$prefix/drive_c/filedlgtest$bits.exe" "$prefix/drive_c/filedlgutf8-$bits.exe"
+    cat >"$prefix/drive_c/filedlgutf8-$bits.exe.manifest" <<'EOF'
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+EOF
+done
 log="$prefix/drive_c/filedlg.log"
 wine_log="$prefix.filedlgtest.log"
 
@@ -205,6 +220,14 @@ for bits in 64 32; do
         expect ret 1; expect acp 1252
         expect bytes "$(printf '%s' "$W\\Résumé ?.txt" | iconv -f UTF-8 -t CP1252 | xxd -p | tr -d '\n')"
         expect offset $(( ${#W} + 1 ))
+    else done_ 40; fi
+
+    what="$exe ansi, UTF-8 code page"
+    if start "filedlgutf8-$bits.exe" ansi on && panel_up; then
+        pn goto "$pid" "$files/Résumé ✓.txt"; pn press "$pid" OK || true
+        done_
+        expect ret 1; expect acp 65001
+        expect bytes "$(printf '%s' "$W\\Résumé ✓.txt" | xxd -p | tr -d '\n')"
     else done_ 40; fi
 
     what="$exe open-no-owner"
