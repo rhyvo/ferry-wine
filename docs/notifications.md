@@ -11,7 +11,7 @@ Before this patch Wine showed no balloon at all on a Mac: the Mac driver shows t
 macOS posts notifications only for an app bundle. Checked on macOS 27 with `UNUserNotificationCenter` (2026-12-07):
 
 1. **The engine's own processes: no.** Wine's processes run `Contents/Resources/wine/lib/wine/x86_64-unix/wine`, which has an Info.plist built in (`org.winehq.wine`) but isn't an app bundle. Asking for permission fails at once ("Notifications are not allowed for this application"), with no prompt, and so does posting. The same with a "Ferry Wine" name and id built in.
-2. **A small notifier app inside the engine's bundle: yes.** `Ferry Wine.app/Contents/Helpers/Ferry Wine.app` (an `LSUIElement` app, signed ad hoc, started directly by a Wine process, not through `open`) gets macOS's question, "“Ferry Wine” Notifications", and posts once allowed. What the spike also found:
+2. **A small notifier app inside the engine's bundle: yes.** `Ferry Wine.app/Contents/Helpers/Ferry Notifications.app` (an `LSUIElement` app, signed ad hoc, started directly by a Wine process, not through `open`) gets macOS's question, "“Ferry Notifications” Notifications", and posts once allowed. (The spike's app was still called "Ferry Wine"; see the rename below.) What the spike also found:
    - The app must not be in a temporary folder (`/private/tmp`, `/var/folders`): there macOS refuses at once. Ferry installs engines under Application Support; `tests/notify.sh` unpacks under `~/Library/Caches`.
    - If the app quits while the question is unanswered, macOS records Don't Allow. So the notifier stays until the question is answered, even when the Wine program has ended.
 3. Not needed: restructuring the package so Wine runs from inside the bundle.
