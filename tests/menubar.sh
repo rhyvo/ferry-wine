@@ -1,7 +1,8 @@
 #!/bin/bash
 # Manual test (needs a display and Accessibility permission for this shell, so it isn't run in CI):
-# a Windows program's menus show in the Mac menu bar (patches/0004-winemac-menu-bar.patch), and the
-# Mac Edit menu (patch 0021) shows only while they don't, so there is never a second Edit menu.
+# a Windows program's menus show in the Mac menu bar (patches/0004-winemac-menu-bar.patch), with the
+# menu-loop messages, key labels, Window menu and MNS_NOTIFYBYPOS of patch 0025, and the Mac Edit
+# menu (patch 0021) shows only while they don't, so there is never a second Edit menu.
 #
 # Usage: tests/menubar.sh <ferry-wine-*.tar.xz | unpacked folder> <menutest.exe>
 # menutest.exe is tests/programs/menutest.c built 32-bit with Wine's mingw:
@@ -60,6 +61,15 @@ program_menus() { bar | sed 1,2d | paste -sd ' ' -; }
 has_menu() { bar | grep -qx "$1"; }
 no_program_menus() { ! bar | grep -qxE 'File|View|Help'; }
 logged() { [[ -f "$log" ]] && tr -d '\r' <"$log" | grep -qx "$1"; }
+log_lines() { if [[ -f "$log" ]]; then wc -l <"$log" | tr -d ' '; else echo 0; fi; }
+# menu_loop_since <n>: the menu-loop messages logged after the log's first n lines, comma-separated.
+menu_loop_since() {
+    { tail -n +$(($1 + 1)) "$log" 2>/dev/null || true; } | tr -d '\r' |
+        { grep -E '^WM_(INITMENU|ENTERMENULOOP|INITMENUPOPUP|EXITMENULOOP) ' || true; } | paste -sd ',' -
+}
+# shortcut_of <menu> <item>: the shortcut shown for that item.
+shortcut_of() { { mb items "$pid" "$1" 2>/dev/null || true; } | awk -F '\t' -v t="$2" '$1 == t {print $4; exit}'; }
+window_menus() { bar | grep -cx Window || true; }
 edit_menus() { bar | grep -cx Edit || true; }
 # edit_copy_shortcut: the shortcut shown for Edit > Copy (⌃C: menutest's own menu; ⌘C: the Mac one).
 edit_copy_shortcut() { { mb items "$pid" Edit 2>/dev/null || true; } | awk -F '\t' '$1 == "Copy" {print $4; exit}'; }
@@ -74,10 +84,10 @@ menus=$(program_menus)
 if [[ "$menus" == "File View Help"* ]]; then pass "(a) the menu bar shows File, View, Help after the application menu: $menus"
 else fail "(a) the menu bar shows '$menus' after the application menu, expected File, View, Help first"; fi
 
-# (j) The program's menus are shown, so the Mac Edit menu isn't: one Edit menu, menutest's own.
+# (n) The program's menus are shown, so the Mac Edit menu isn't: one Edit menu, menutest's own.
 n=$(edit_menus) copy=$(edit_copy_shortcut)
-if [[ "$n" == 1 && "$copy" == "⌃C" ]]; then pass "(j) one Edit menu, the program's (Copy ⌃C)"
-else fail "(j) $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
+if [[ "$n" == 1 && "$copy" == "⌃C" ]]; then pass "(n) one Edit menu, the program's (Copy ⌃C)"
+else fail "(n) $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
 
 # (b) File: New, a separator, Exit. Its Ctrl+N shows as ⌃N: by default Wine's Command key is Alt,
 #     so ⌃N is the key that works (with LeftCommandIsCtrl it is ⌘N, see (i)).
@@ -95,6 +105,39 @@ items=$(mb items "$pid" View 2>&1 || true)
 if grep -qx $'Status Bar\tenabled\t-\t' <<<"$items"; then pass "(d) View shows Status Bar unchecked (WM_INITMENUPOPUP ran before the menu showed)"
 else fail "(d) View shows: $(tr '\t\n' ' |' <<<"$items")"; fi
 
+# (j) Opening File sends WM_ENTERMENULOOP and WM_INITMENU (the menu bar) before WM_INITMENUPOPUP,
+#     in Windows' order, and closing it WM_EXITMENULOOP; opening only the Apple menu sends none.
+n0=$(log_lines)
+mb items "$pid" File >/dev/null 2>&1 || true
+wait_until 10 eval '[[ "$(menu_loop_since $n0)" == *WM_EXITMENULOOP* ]]' || true
+seq=$(menu_loop_since "$n0")
+if [[ "$seq" == "WM_ENTERMENULOOP 0,WM_INITMENU bar,WM_INITMENUPOPUP 0,WM_EXITMENULOOP 0" ]]; then
+    pass "(j) opening and closing File logged $seq"
+else fail "(j) opening and closing File logged '$seq', expected WM_ENTERMENULOOP 0,WM_INITMENU bar,WM_INITMENUPOPUP 0,WM_EXITMENULOOP 0"; fi
+n0=$(log_lines)
+mb items "$pid" Apple >/dev/null 2>&1 || true
+sleep 2
+seq=$(menu_loop_since "$n0")
+if [[ -z "$seq" ]]; then pass "(j) opening only the Apple menu logged no menu-loop message"
+else fail "(j) opening only the Apple menu logged '$seq'"; fi
+
+# (k) Keys that map one-to-one get a label: "Find &Next\tF3" shows F3, "Find &Previous\tShift+F3"
+#     ⇧F3 and "&Delete\tDel" ⌦ (forward delete).
+next=$(shortcut_of Edit "Find Next") prev=$(shortcut_of Edit "Find Previous") del=$(shortcut_of Edit Delete)
+if [[ "$next" == F3 && "$prev" == ⇧F3 && "$del" == ⌦ ]]; then pass "(k) Edit shows Find Next F3, Find Previous ⇧F3, Delete ⌦"
+else fail "(k) Edit shows Find Next '$next', Find Previous '$prev', Delete '$del' (expected F3, ⇧F3, ⌦)"; fi
+
+# (l) menutest has a top-level Window menu: the bar shows one Window menu, the program's.
+n=$(window_menus) items=$({ mb items "$pid" Window 2>/dev/null || true; } | cut -f1 | paste -sd ' ' -)
+if [[ "$n" == 1 && "$items" == "Cascade Tile" ]]; then pass "(l) one Window menu, the program's ($items)"
+else fail "(l) $n Window menus, the first shows '$items': $(bar | paste -sd ' ' -)"; fi
+
+# (m) Window has MNS_NOTIFYBYPOS: Tile sends WM_MENUCOMMAND with its position (1) and the menu,
+#     not WM_COMMAND 602.
+mb press "$pid" Window Tile || true
+if wait_until 10 logged "WM_MENUCOMMAND 1 window" && ! logged 602; then pass "(m) Window > Tile logged WM_MENUCOMMAND 1 (the Window menu), no WM_COMMAND"
+else fail "(m) Window > Tile logged: $({ tail -n 3 "$log" 2>/dev/null || true; } | tr -d '\r' | paste -sd ',' -)"; fi
+
 # (e) File > New logs 101 and opens a modal dialog without menus: the program's menus leave the
 #     menu bar while it is in front and come back when it closes.
 mb press "$pid" File New || true
@@ -102,10 +145,14 @@ if wait_until 10 logged 101; then pass "(e) File > New logged 101"; else fail "(
 if wait_until 10 eval 'mb windows "$pid" | grep -qx "Ferry menu test dialog"'; then
     if wait_until 5 no_program_menus; then pass "(e) with the dialog in front the menu bar has no File/View/Help: $(program_menus)"
     else fail "(e) with the dialog in front the menu bar still shows: $(program_menus)"; fi
-    # (k) A window without menus in front: the Mac Edit menu shows, once.
+    # (l) Without the program's menus, Wine's own Window menu is back.
+    n=$(window_menus)
+    if [[ "$n" == 1 ]]; then pass "(l) with the dialog in front, one Window menu (Wine's)"
+    else fail "(l) with the dialog in front, $n Window menus: $(bar | paste -sd ' ' -)"; fi
+    # (o) A window without menus in front: the Mac Edit menu shows, once.
     n=$(edit_menus) copy=$(edit_copy_shortcut)
-    if [[ "$n" == 1 && "$copy" == "⌘C" ]]; then pass "(k) with the dialog in front, one Edit menu, the Mac one (Copy ⌘C)"
-    else fail "(k) with the dialog in front, $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
+    if [[ "$n" == 1 && "$copy" == "⌘C" ]]; then pass "(o) with the dialog in front, one Edit menu, the Mac one (Copy ⌘C)"
+    else fail "(o) with the dialog in front, $n Edit menus, Copy shows '$copy': $(bar | paste -sd ' ' -)"; fi
     mb close "$pid" "Ferry menu test dialog" || true
     if wait_until 10 has_menu File; then pass "(e) after the dialog closed the menu bar shows again: $(program_menus)"
     else fail "(e) after the dialog closed the menu bar shows: $(program_menus)"; fi
@@ -150,13 +197,13 @@ else
     fail "(h) with WindowsMenusInMenuBar=n the menu bar shows: $(bar | paste -sd ' ' -)"
 fi
 
-# (l) The Mac Edit menu's Copy reaches the program as Ctrl+C (menutest's accelerator logs 501).
+# (p) The Mac Edit menu's Copy reaches the program as Ctrl+C (menutest's accelerator logs 501).
 copy=$(edit_copy_shortcut)
-if [[ "$copy" == "⌘C" ]]; then pass "(l) with WindowsMenusInMenuBar=n the Mac Edit menu shows Copy ⌘C"
-else fail "(l) with WindowsMenusInMenuBar=n Edit > Copy shows '$copy'"; fi
+if [[ "$copy" == "⌘C" ]]; then pass "(p) with WindowsMenusInMenuBar=n the Mac Edit menu shows Copy ⌘C"
+else fail "(p) with WindowsMenusInMenuBar=n Edit > Copy shows '$copy'"; fi
 mb press "$pid" Edit Copy || true
-if wait_until 10 logged 501; then pass "(l) the Mac Edit menu's Copy reached menutest as Ctrl+C (501)"
-else fail "(l) the Mac Edit menu's Copy didn't reach menutest (no 501 logged)"; fi
+if wait_until 10 logged 501; then pass "(p) the Mac Edit menu's Copy reached menutest as Ctrl+C (501)"
+else fail "(p) the Mac Edit menu's Copy didn't reach menutest (no 501 logged)"; fi
 
 stop_prefix_processes "$prefix"
 if [[ $failures -eq 0 ]]; then

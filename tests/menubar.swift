@@ -58,8 +58,21 @@ func menuItems(_ a: AXUIElement, _ path: [String]) -> (AXUIElement, [AXUIElement
     return (element, children(menu))
 }
 
+// A key without a character (F3, forward delete...) shows as a menu glyph: Carbon's kMenu…Glyph codes.
+let glyphs: [Int: String] = [
+    0x02: "⇥", 0x0A: "⌦", 0x0B: "↩", 0x17: "⌫", 0x1B: "⎋", 0x62: "⇞", 0x6B: "⇟", 0x64: "←", 0x65: "→",
+    0x68: "↑", 0x6A: "↓", 0x66: "↖", 0x69: "↘", 0x67: "Help",
+    0x6F: "F1", 0x70: "F2", 0x71: "F3", 0x72: "F4", 0x73: "F5", 0x74: "F6", 0x75: "F7", 0x76: "F8",
+    0x77: "F9", 0x78: "F10", 0x79: "F11", 0x7A: "F12", 0x87: "F13", 0x88: "F14", 0x89: "F15",
+    0x8F: "F16", 0x90: "F17", 0x91: "F18", 0x92: "F19",
+]
+
 func shortcut(_ item: AXUIElement) -> String {
-    guard let char = attr(item, kAXMenuItemCmdCharAttribute) as? String, !char.isEmpty else { return "" }
+    var char = attr(item, kAXMenuItemCmdCharAttribute) as? String ?? ""
+    if char.isEmpty, let glyph = attr(item, kAXMenuItemCmdGlyphAttribute) as? Int, glyph != 0 {
+        char = glyphs[glyph] ?? "glyph\(glyph)"
+    }
+    guard !char.isEmpty else { return "" }
     let mods = attr(item, kAXMenuItemCmdModifiersAttribute) as? Int ?? 0
     var s = ""
     if mods & 4 != 0 { s += "⌃" }
