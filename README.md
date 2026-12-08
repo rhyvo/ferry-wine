@@ -84,7 +84,7 @@ Set these on the command that starts the program.
 | `WINENCPU=<n>` | Reports at most n processors, for old games that crash with many cores. |
 | `WINE_HEAP_ZERO_MEMORY=1` | Zeroes every heap allocation, for games that read memory they never set. |
 | `FERRY_STEAM_CEF=off` | Turns off the switches that make Steam's windows draw (`inprocess` tries another way). |
-| `FERRY_MAC_NOTIFICATIONS=on` | Shows the program's tray notifications as Mac notifications from "Ferry Wine" (macOS asks once); clicking one brings the program forward. Otherwise they show as Wine's balloons. |
+| `FERRY_MAC_NOTIFICATIONS=on` | Shows the program's tray notifications as Mac notifications from "Ferry Notifications" (macOS asks once); clicking one brings the program forward. Otherwise they show as Wine's balloons. |
 | `FERRY_LAUNCHER_CEF=off` | Turns off the same kind of switches for other launchers (the EA app and Battle.net); Steam keeps `FERRY_STEAM_CEF`. |
 
 In the registry, under `HKCU\Software\Wine\Mac Driver`: `WindowsMenusInMenuBar` = `n` keeps programs' menus out of the Mac menu bar, and `EditMenu` = `message` sends the Mac Edit menu's commands as messages instead of keys (any other value but `key` turns it off). Every patch and its switches are in [Ferry's patches](docs/patches.md).
@@ -106,7 +106,7 @@ It helps to include your Mac model, macOS version, the engine version, the progr
 | [MSync](docs/msync.md) | How MSync works, where it comes from, and its limits |
 | [CodeWeavers' changes](docs/codeweavers-changes-catalog.md) | What CodeWeavers' open-source Wine adds over Wine, and which changes this engine takes |
 | [Steam's window](docs/steam-window-findings.md) | Why Steam's windows stayed black, and the fix |
-| [Testing](docs/testing.md) | The engine's tests (`tests/notify.sh` needs notification permission for "Ferry Wine", given by hand once per Mac: click Allow when macOS asks) |
+| [Testing](docs/testing.md) | The engine's tests (`tests/notify.sh` needs notification permission for "Ferry Notifications", given by hand once per Mac: click Allow when macOS asks) |
 | [Building](docs/building.md) | What's in this repository, releases, how CI builds it, and building on a Mac |
 | [Licences](docs/licenses.md) | The engine's licence, and every bundled library's |
 

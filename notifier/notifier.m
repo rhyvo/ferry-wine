@@ -1,5 +1,5 @@
 /*
- * Ferry Wine's notifier app: posts Mac notifications for the engine
+ * Ferry Notifications: the app that posts Mac notifications for Ferry's Wine engine
  *
  * Copyright 2026 Rhyvo
  *
@@ -20,10 +20,12 @@
 
 /* macOS lets only an app bundle post notifications, and Wine's processes aren't one, so the Mac
  * driver (patch 0023, dlls/winemac.drv/cocoa_notify.m) has this app post them. It is
- * Ferry Wine.app/Contents/Helpers/Ferry Wine.app, so macOS shows them, and asks for permission,
- * as "Ferry Wine". See docs/notifications.md.
+ * Ferry Wine.app/Contents/Helpers/Ferry Notifications.app, so macOS shows them, and asks for
+ * permission, as "Ferry Notifications" (not "Ferry Wine": that is the name of the engine's own
+ * bundle, and two apps of one name confused macOS's notification settings). See
+ * docs/notifications.md.
  *
- *   Ferry Wine --engine   started by a Wine process; reads requests on stdin and answers on stdout,
+ *   Ferry Notifications --engine   started by a Wine process; reads requests on stdin and answers on stdout,
  *                         one JSON object per line:
  *       in:  {"post": id, "title": t, "text": s, "sound": b}   posts (or replaces) notification id
  *            {"remove": id}                                    takes it away
@@ -33,8 +35,8 @@
  *     The first post while permission is undecided asks for it ("asking"); macOS takes a question
  *     left unanswered when the app quits as Don't Allow, so on end of input it quits only once the
  *     question is answered.
- *   Ferry Wine --status   prints granted, denied or undecided (for tests/notify.sh)
- *   Ferry Wine            started by macOS for a click on a notification whose notifier has quit:
+ *   Ferry Notifications --status   prints granted, denied or undecided (for tests/notify.sh)
+ *   Ferry Notifications            started by macOS for a click on a notification whose notifier has quit:
  *                         passes the click on (below) and quits.
  *
  * A click goes to whichever copy of this app macOS picks; one that didn't post the notification
@@ -195,7 +197,7 @@ static NSString * const WineAppWillActivateNotification = @"WineAppWillActivateN
         dispatch_async(dispatch_get_main_queue(), ^{
             if (error)
             {
-                NSLog(@"Ferry Wine: couldn't post a notification: %@", error);
+                NSLog(@"Ferry Notifications: couldn't post a notification: %@", error);
                 [self send:@{@"posted": ident, @"ok": @NO, @"why": @"error"}];
             }
             else [self send:@{@"posted": ident, @"ok": @YES}];

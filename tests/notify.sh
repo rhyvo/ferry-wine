@@ -2,13 +2,13 @@
 # Manual test (needs an unlocked screen and Accessibility permission for this shell, so it isn't run
 # in CI) of patch 0023, Mac notifications. tests/programs/balloontest.c, 64- and 32-bit, shows a
 # tray balloon titled "Ferry test" with the text "Hello":
-#   - with FERRY_MAC_NOTIFICATIONS=on, it shows as a Mac notification from "Ferry Wine"; clicking it
+#   - with FERRY_MAC_NOTIFICATIONS=on, it shows as a Mac notification from "Ferry Notifications"; clicking it
 #     sends the program NIN_BALLOONUSERCLICK and brings its window to the front, and Wine's own
 #     balloon isn't shown;
 #   - with the variable unset, Wine's own balloon window shows instead, and no Mac notification.
-# Notification permission for "Ferry Wine" is given by hand, once per Mac: the first run asks for it
-# (macOS shows "“Ferry Wine” Notifications": click Allow), then stops; run it again. If it was
-# refused: System Settings > Notifications > Ferry Wine > Allow notifications.
+# Notification permission for "Ferry Notifications" is given by hand, once per Mac: the first run asks for it
+# (macOS shows "“Ferry Notifications” Notifications": click Allow), then stops; run it again. If it was
+# refused: System Settings > Notifications > Ferry Notifications > Allow notifications.
 #
 # Usage: tests/notify.sh <ferry-wine-*.tar.xz | unpacked folder> <balloontest.exe> <balloontest32.exe>
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o balloontest.exe tests/programs/balloontest.c
@@ -47,13 +47,13 @@ wait_until() {
     until "$@" >/dev/null 2>&1; do (( SECONDS < end )) || return 1; sleep 0.5; done
 }
 
-notifier="${ENGINE_DIR%/Contents/Resources/wine}/Contents/Helpers/Ferry Wine.app"
+notifier="${ENGINE_DIR%/Contents/Resources/wine}/Contents/Helpers/Ferry Notifications.app"
 permission=none
-if [[ -x "$notifier/Contents/MacOS/Ferry Wine" ]]; then
-    permission=$("$notifier/Contents/MacOS/Ferry Wine" --status) || permission=error
-    echo "Notification permission for Ferry Wine: $permission"
+if [[ -x "$notifier/Contents/MacOS/Ferry Notifications" ]]; then
+    permission=$("$notifier/Contents/MacOS/Ferry Notifications" --status) || permission=error
+    echo "Notification permission for Ferry Notifications: $permission"
 else
-    fail "the engine has no notifier app (Contents/Helpers/Ferry Wine.app)"
+    fail "the engine has no notifier app (Contents/Helpers/Ferry Notifications.app)"
 fi
 
 new_prefix prefix
@@ -96,8 +96,8 @@ for exe in balloontest64.exe balloontest32.exe; do
     fi
     if desc=$(nc find "Ferry test"); then
         echo "  notification: $(head -n 1 <<<"$desc")"
-        if [[ "$desc" == "Ferry Wine, Ferry test, Hello"* ]]; then pass "$exe: a Mac notification \"Ferry test\" from Ferry Wine"
-        else fail "$exe: the notification isn't Ferry Wine's \"Ferry test\" ($desc)"; fi
+        if [[ "$desc" == "Ferry Notifications, Ferry test, Hello"* ]]; then pass "$exe: a Mac notification \"Ferry test\" from Ferry Notifications"
+        else fail "$exe: the notification isn't Ferry Notifications' \"Ferry test\" ($desc)"; fi
         nc press "Ferry test" || true
         [[ -z "$center" ]] || nc center
         if wait_until 15 logged NIN_BALLOONUSERCLICK; then pass "$exe: the click sent NIN_BALLOONUSERCLICK"
@@ -133,7 +133,7 @@ done
 stop_prefix_processes "$prefix"
 # A notifier still asking macOS's question keeps running: leave its app on disk, or the answer has
 # no app to go to (macOS then still reports "undecided").
-if pgrep -f "$notifier/Contents/MacOS/Ferry Wine" >/dev/null; then
+if pgrep -f "$notifier/Contents/MacOS/Ferry Notifications" >/dev/null; then
     keep=()
     for d in "${_cleanup_dirs[@]}"; do [[ "$notifier" == "$d"/* ]] && echo "Left in place while macOS asks: $d" || keep+=("$d"); done
     _cleanup_dirs=("${keep[@]}")
@@ -141,11 +141,11 @@ fi
 case "$permission" in
     granted) ;;
     undecided|asking)
-        echo "Notification permission for Ferry Wine isn't decided yet: in the notification macOS shows,"
-        echo "\"“Ferry Wine” Notifications\", click Allow, then run this test again."
+        echo "Notification permission for Ferry Notifications isn't decided yet: in the notification macOS shows,"
+        echo "\"“Ferry Notifications” Notifications\", click Allow, then run this test again."
         failures=$((failures + 1)) ;;
     denied)
-        echo "Notifications for Ferry Wine are turned off: System Settings > Notifications > Ferry Wine >"
+        echo "Notifications for Ferry Notifications are turned off: System Settings > Notifications > Ferry Notifications >"
         echo "Allow notifications, then run this test again."
         failures=$((failures + 1)) ;;
 esac

@@ -229,24 +229,25 @@ codesign --force --deep --sign - "$LIB/GStreamer.framework"
 
 echo "==> Notifier app (Mac notifications, patch 0023; notifier/notifier.m)"
 # Wine's processes can't post Mac notifications (macOS allows only app bundles), so the Mac driver
-# has this app post them; macOS shows them, and asks for permission, as "Ferry Wine". Universal:
+# has this app post them; macOS shows them, and asks for permission, as "Ferry Notifications" (not
+# "Ferry Wine", the engine bundle's own name: two apps of one name confuse its settings). Universal:
 # macOS 27 warns that an Intel-only app "will not open in macOS 28".
-NOTIFIER="$APP/Contents/Helpers/Ferry Wine.app"
+NOTIFIER="$APP/Contents/Helpers/Ferry Notifications.app"
 mkdir -p "$NOTIFIER/Contents/MacOS"
 xcrun clang -arch x86_64 -arch arm64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall \
     -framework Cocoa -framework UserNotifications \
-    -o "$NOTIFIER/Contents/MacOS/Ferry Wine" "$ROOT/notifier/notifier.m"
+    -o "$NOTIFIER/Contents/MacOS/Ferry Notifications" "$ROOT/notifier/notifier.m"
 cat > "$NOTIFIER/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Ferry Wine</string>
+	<string>Ferry Notifications</string>
 	<key>CFBundleExecutable</key>
-	<string>Ferry Wine</string>
+	<string>Ferry Notifications</string>
 	<key>CFBundleIdentifier</key>
-	<string>com.rhyvo.ferry-wine.notifier</string>
+	<string>com.rhyvo.ferry-wine.notifications</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundlePackageType</key>

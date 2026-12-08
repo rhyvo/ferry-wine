@@ -33,7 +33,7 @@ The archive has the same layout as Gcenx's `wine-staging-*-macos-x64.tar.xz`:
 Ferry Wine.app/Contents/Resources/wine/bin/{wine,wineserver,…}
 Ferry Wine.app/Contents/Resources/wine/lib/   Wine, plus the libraries it needs (FreeType, GnuTLS, SDL2, MoltenVK, GStreamer.framework, …)
 Ferry Wine.app/Contents/Resources/wine/share/ Wine's data, Wine Gecko and Wine Mono, and licences (share/doc)
-Ferry Wine.app/Contents/Helpers/Ferry Wine.app  the notifier app, which posts Mac notifications for Wine (patch 0023)
+Ferry Wine.app/Contents/Helpers/Ferry Notifications.app  the notifier app, which posts Mac notifications for Wine (patch 0023)
 ```
 
 It's self-contained: Wine finds its libraries through rpaths, with no `DYLD_*` variables.

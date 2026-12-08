@@ -2,7 +2,7 @@
 
 [← Back to the README](../README.md)
 
-With `FERRY_MAC_NOTIFICATIONS=on` in a program's environment, its tray balloons (`Shell_NotifyIcon` with `NIF_INFO`) show as Mac notifications from **Ferry Wine**. Clicking one brings the program forward and sends it `NIN_BALLOONUSERCLICK`; closing one sends `NIN_BALLOONTIMEOUT`. When the notification isn't posted, Wine's own balloon shows instead, near the top right of the screen (under the Mac menu bar's icons). Anything else than `on`, or unset, is off: Wine's balloon. Tested by `tests/notify.sh` ([Testing](testing.md)).
+With `FERRY_MAC_NOTIFICATIONS=on` in a program's environment, its tray balloons (`Shell_NotifyIcon` with `NIF_INFO`) show as Mac notifications from **Ferry Notifications**. Clicking one brings the program forward and sends it `NIN_BALLOONUSERCLICK`; closing one sends `NIN_BALLOONTIMEOUT`. When the notification isn't posted, Wine's own balloon shows instead, near the top right of the screen (under the Mac menu bar's icons). Anything else than `on`, or unset, is off: Wine's balloon. Tested by `tests/notify.sh` ([Testing](testing.md)).
 
 Before this patch Wine showed no balloon at all on a Mac: the Mac driver shows tray icons in the menu bar, and explorer only drew balloons for icons in its own tray.
 
@@ -16,13 +16,15 @@ macOS posts notifications only for an app bundle. Checked on macOS 27 with `UNUs
    - If the app quits while the question is unanswered, macOS records Don't Allow. So the notifier stays until the question is answered, even when the Wine program has ended.
 3. Not needed: restructuring the package so Wine runs from inside the bundle.
 
+**Renamed "Ferry Notifications"** (`Contents/Helpers/Ferry Notifications.app`, id `com.rhyvo.ferry-wine.notifications`; it was "Ferry Wine", `com.rhyvo.ferry-wine.notifier`, during the spike and first builds). The engine's own bundle is also an app called "Ferry Wine" (`com.rhyvo.ferry-wine`, an `APPL` bundle that LaunchServices registers each time an engine copy is used), so two apps had one name. After the first Allow, macOS kept reporting the notifier as "not decided" while System Settings showed "Ferry Wine" allowed, and further requests returned at once without asking. A name and id of its own avoid that.
+
 ## How it works
 
 ```
 program (shell32)  --WM_COPYDATA-->  explorer (tray)  --__wine_macdrv_request-->  winemac.so (Mac driver, in explorer)
                                                                                      |  stdin/stdout, JSON lines
                                                                                      v
-program's window  <--NIN_BALLOON*--  explorer  <--posted message--  winemac.so  <--  Ferry Wine.app (notifier)  <-->  macOS
+program's window  <--NIN_BALLOON*--  explorer  <--posted message--  winemac.so  <--  Ferry Notifications.app  <-->  macOS
 ```
 
 - **shell32** (in the program) adds a private flag to the balloon when the program's own environment has `FERRY_MAC_NOTIFICATIONS=on`. Explorer is shared by every program in the prefix, so each program's choice travels with its balloons.
@@ -31,7 +33,7 @@ program's window  <--NIN_BALLOON*--  explorer  <--posted message--  winemac.so  
 - **the notifier** (`notifier/notifier.m`, built universal by `build/package.sh`: macOS 27 warns that an Intel-only app "will not open in macOS 28") posts with `UNUserNotificationCenter`. Not posted: permission not decided yet (the first balloon also asks: Wine's balloon shows while macOS asks), turned off, no notifier app, or no answer (no Mac session).
 - **A click** reaches the notifier macOS picks (a notifier that didn't post it passes it on to the others with a distributed notification), then explorer's thread, which tells the program's process to come forward (`tryToActivateIgnoringOtherApps:`, Wine's own way) and sends `NIN_BALLOONUSERCLICK`. macOS makes the notifier the active app after the click, usually only after the program has asked to come forward (Wine's `WineAppWillActivateNotification`); so the notifier hands the activation to that program once both have happened (within 5 seconds of the click).
 
-Notification permission is the user's: macOS asks once, for "Ferry Wine". Refused or turned off later (System Settings > Notifications > Ferry Wine), balloons are Wine's again.
+Notification permission is the user's: macOS asks once, for "Ferry Notifications". Refused or turned off later (System Settings > Notifications > Ferry Notifications), balloons are Wine's again.
 
 ## The request interface (for Tasks 3 and 4)
 
@@ -52,4 +54,4 @@ Requests now: `MACDRV_REQUEST_NOTIFY` (post or replace the notification of a win
 - A notification clicked after its program (or prefix) has ended only opens Notification Center's entry; there's no one to tell.
 - A notifier that doesn't answer within 5 seconds isn't asked again (Wine's balloons show at once) until it says something or quits; a new one starts after it quits. If its answer comes after all and says posted, winemac takes that notification away again, since Wine's balloon showed instead. Left: a hung notifier that never answers keeps the prefix on Wine's balloons until explorer restarts.
 - A replacement that isn't posted (for example, notifications were turned off meanwhile) leaves the previous notification on screen and clickable. If the notifier ends, the notifications it posted stay in Notification Center but their clicks reach no one.
-- While macOS's question is unanswered, the notifier ("Ferry Wine", outside the prefix) keeps running, even after the prefix's programs have ended: quitting would make macOS record Don't Allow. It quits once the question is answered.
+- While macOS's question is unanswered, the notifier ("Ferry Notifications", outside the prefix) keeps running, even after the prefix's programs have ended: quitting would make macOS record Don't Allow. It quits once the question is answered.

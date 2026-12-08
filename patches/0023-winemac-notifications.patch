@@ -1,7 +1,7 @@
 Subject: winemac, explorer, shell32: Tray balloons as Mac notifications (FERRY_MAC_NOTIFICATIONS=on).
 
 A program's tray balloon (Shell_NotifyIcon with NIF_INFO) shows as a Mac notification from
-"Ferry Wine" when the program's environment has FERRY_MAC_NOTIFICATIONS=on. Clicking it brings the
+"Ferry Notifications" when the program's environment has FERRY_MAC_NOTIFICATIONS=on. Clicking it brings the
 program forward and sends it NIN_BALLOONUSERCLICK; closing it sends NIN_BALLOONTIMEOUT; posting it,
 NIN_BALLOONSHOW; the program taking it away (empty text), NIN_BALLOONHIDE. When it isn't posted
 (unset, permission not decided yet - the first one asks - or turned off, no notifier app, no
@@ -10,7 +10,7 @@ balloon at all: the Mac driver shows tray icons in the menu bar and explorer dre
 icons in its own tray.
 
 macOS posts notifications only for app bundles, and Wine's processes aren't one, so the notifier
-app Ferry Wine.app/Contents/Helpers/Ferry Wine.app (ferry-wine's notifier/notifier.m, built by
+app Ferry Wine.app/Contents/Helpers/Ferry Notifications.app (ferry-wine's notifier/notifier.m, built by
 build/package.sh) posts them; see docs/notifications.md.
 
 - shell32: adds NIF_WINE_MAC_NOTIFICATION to a balloon's uFlags when the program has the variable
@@ -21,7 +21,7 @@ build/package.sh) posts them; see docs/notifications.md.
 - winemac.drv: exports __wine_macdrv_request (include/wine/macdrv_request.h), a synchronous request
   call for Wine's Windows-side modules whose structs have the same layout in 32- and 64-bit code;
   later events are posted to a window the request names (REQUEST_EVENT on the caller's event
-  queue). MACDRV_REQUEST_NOTIFY / _REMOVE start the notifier (cocoa_notify.m) and talk to it over
+  queue, queued by macdrv_post_request_event). MACDRV_REQUEST_NOTIFY / _REMOVE start the notifier (cocoa_notify.m) and talk to it over
   its stdin and stdout. WM_MACDRV_ACTIVATE_APP brings a program forward after a click.
 
 Tested by tests/notify.sh (tests/programs/balloontest.c, 64- and 32-bit).
@@ -133,12 +133,12 @@ index e397d46..ce99ba7 100644
   */
 diff --git a/dlls/winemac.drv/cocoa_notify.m b/dlls/winemac.drv/cocoa_notify.m
 new file mode 100644
-index 0000000..54440cd
+index 0000000..c52eab4
 --- /dev/null
 +++ b/dlls/winemac.drv/cocoa_notify.m
 @@ -0,0 +1,366 @@
 +/*
-+ * MACDRV Mac notifications, posted by Ferry Wine's notifier app
++ * MACDRV Mac notifications, posted by the Ferry Notifications app
 + *
 + * Copyright 2026 Rhyvo
 + *
@@ -171,11 +171,11 @@ index 0000000..54440cd
 +
 +WINE_DEFAULT_DEBUG_CHANNEL(systray);
 +
-+/* macOS lets only an app bundle post notifications, and Wine's processes aren't one. So Ferry Wine's
-+   notifier app (Ferry Wine.app/Contents/Helpers/Ferry Wine.app, from ferry-wine's notifier/notifier.m)
++/* macOS lets only an app bundle post notifications, and Wine's processes aren't one. So the notifier
++   app Ferry Wine.app/Contents/Helpers/Ferry Notifications.app (from ferry-wine's notifier/notifier.m)
 +   posts them for this process. It is started on the first notification and talks over its stdin
 +   and stdout, one JSON object per line (see notifier.m); macOS shows its notifications as
-+   "Ferry Wine". */
++   "Ferry Notifications". */
 +
 +/* How long a notification waits for the notifier's answer (the first one also starts it). */
 +static const NSTimeInterval reply_timeout = 5;
@@ -213,7 +213,7 @@ index 0000000..54440cd
 +        return self;
 +    }
 +
-+    /* Ferry Wine.app/Contents/Helpers/Ferry Wine.app's executable, found from winemac.so's place
++    /* Ferry Wine.app/Contents/Helpers/Ferry Notifications.app's executable, found from winemac.so's place
 +       in Ferry Wine.app/Contents/Resources/wine/lib/wine/x86_64-unix. */
 +    + (NSString*) notifierPath
 +    {
@@ -226,7 +226,7 @@ index 0000000..54440cd
 +                                                                                length:strlen(info.dli_fname)];
 +        for (i = 0; i < 6; i++) contents = [contents stringByDeletingLastPathComponent];
 +        if (![[contents lastPathComponent] isEqualToString:@"Contents"]) return nil;
-+        return [contents stringByAppendingPathComponent:@"Helpers/Ferry Wine.app/Contents/MacOS/Ferry Wine"];
++        return [contents stringByAppendingPathComponent:@"Helpers/Ferry Notifications.app/Contents/MacOS/Ferry Notifications"];
 +    }
 +
 +    /* Starts the notifier if it isn't running. Called with self locked. */
@@ -607,7 +607,7 @@ index a77e891..2f41da2 100644
  extern void check_retina_status(void);
  extern void init_user_driver(void);
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index 188015e..f5f96c8 100644
+index 188015e..ce5003d 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
 @@ -291,6 +291,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
@@ -644,10 +644,10 @@ index 188015e..f5f96c8 100644
  extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);
  
  
-+/* notifications (Ferry Wine's notifier app) */
++/* notifications (the Ferry Notifications app) */
 +enum {
 +    MACDRV_NOTIFY_POSTED,
-+    MACDRV_NOTIFY_NOT_ALLOWED,  /* turned off for Ferry Wine, or macOS's question isn't answered yet */
++    MACDRV_NOTIFY_NOT_ALLOWED,  /* turned off for Ferry Notifications, or macOS's question isn't answered yet */
 +    MACDRV_NOTIFY_NO_NOTIFIER,
 +    MACDRV_NOTIFY_FAILED,
 +};
@@ -822,7 +822,7 @@ index a10b3f4..f0e3653 100644
  	wine/mscvpdb.h \
 diff --git a/include/wine/macdrv_request.h b/include/wine/macdrv_request.h
 new file mode 100644
-index 0000000..34f0a72
+index 0000000..fdb4627
 --- /dev/null
 +++ b/include/wine/macdrv_request.h
 @@ -0,0 +1,69 @@
@@ -878,9 +878,9 @@ index 0000000..34f0a72
 +    MACDRV_EVENT_NOTIFY_DISMISSED,  /* it was closed */
 +};
 +
-+/* MACDRV_REQUEST_NOTIFY: posts a Mac notification (through Ferry Wine's notifier app).
++/* MACDRV_REQUEST_NOTIFY: posts a Mac notification (through the Ferry Notifications app).
 + * STATUS_SUCCESS when it was posted; otherwise the caller shows its own: STATUS_ACCESS_DENIED
-+ * (notifications are turned off for Ferry Wine, or the user hasn't answered macOS's question yet;
++ * (notifications are turned off for Ferry Notifications, or the user hasn't answered macOS's question yet;
 + * the first request asks), STATUS_NOT_FOUND (no notifier app), STATUS_UNSUCCESSFUL (no reply).
 + * A notification replaces the one posted earlier for the same hwnd; MACDRV_REQUEST_NOTIFY_REMOVE
 + * takes it away. */
