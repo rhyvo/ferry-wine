@@ -115,17 +115,25 @@ if [[ "$seq" == "WM_ENTERMENULOOP 0,WM_INITMENU bar,WM_INITMENUPOPUP 0,WM_EXITME
     pass "(j) opening and closing File logged $seq"
 else fail "(j) opening and closing File logged '$seq', expected WM_ENTERMENULOOP 0,WM_INITMENU bar,WM_INITMENUPOPUP 0,WM_EXITMENULOOP 0"; fi
 n0=$(log_lines)
-mb items "$pid" Apple >/dev/null 2>&1 || true
-sleep 2
-seq=$(menu_loop_since "$n0")
-if [[ -z "$seq" ]]; then pass "(j) opening only the Apple menu logged no menu-loop message"
-else fail "(j) opening only the Apple menu logged '$seq'"; fi
+if apple=$(mb items "$pid" Apple 2>&1) && (( $(grep -c . <<<"$apple") >= 3 )); then
+    sleep 2
+    seq=$(menu_loop_since "$n0")
+    if [[ -z "$seq" ]]; then pass "(j) opening only the Apple menu ($(grep -c . <<<"$apple") items) logged no menu-loop message"
+    else fail "(j) opening only the Apple menu logged '$seq'"; fi
+else
+    fail "(j) the Apple menu didn't open: $(tr '\t\n' ' |' <<<"$apple")"
+fi
 
 # (k) Keys that map one-to-one get a label: "Find &Next\tF3" shows F3, "Find &Previous\tShift+F3"
-#     ⇧F3 and "&Delete\tDel" ⌦ (forward delete).
+#     ⇧F3, "&Delete\tDel" ⌦ (forward delete) and "&Insert Mode\tIns" the Help key (Wine's Insert).
+#     A command item of the menu bar itself ("&Refresh\tF5") shows none, so F5 reaches the program.
 next=$(shortcut_of Edit "Find Next") prev=$(shortcut_of Edit "Find Previous") del=$(shortcut_of Edit Delete)
-if [[ "$next" == F3 && "$prev" == ⇧F3 && "$del" == ⌦ ]]; then pass "(k) Edit shows Find Next F3, Find Previous ⇧F3, Delete ⌦"
-else fail "(k) Edit shows Find Next '$next', Find Previous '$prev', Delete '$del' (expected F3, ⇧F3, ⌦)"; fi
+ins=$(shortcut_of Edit "Insert Mode")
+if [[ "$next" == F3 && "$prev" == ⇧F3 && "$del" == ⌦ && "$ins" == Help ]]; then
+    pass "(k) Edit shows Find Next F3, Find Previous ⇧F3, Delete ⌦, Insert Mode Help"
+else fail "(k) Edit shows Find Next '$next', Find Previous '$prev', Delete '$del', Insert Mode '$ins' (expected F3, ⇧F3, ⌦, Help)"; fi
+if refresh=$(mb barshortcut "$pid" Refresh 2>&1) && [[ -z "$refresh" ]]; then pass "(k) the menu bar's own Refresh item has no key equivalent"
+else fail "(k) the menu bar's own Refresh item: '$refresh'"; fi
 
 # (l) menutest has a top-level Window menu: the bar shows one Window menu, the program's.
 n=$(window_menus) items=$({ mb items "$pid" Window 2>/dev/null || true; } | cut -f1 | paste -sd ' ' -)

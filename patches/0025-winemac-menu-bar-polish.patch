@@ -14,7 +14,10 @@ Key labels: a shortcut whose key is one Mac key gets a label: F1-F24, Del (forwa
 Ins, Home, End, Page Up/Down, the arrows, Esc, Enter, Tab and Backspace, with or without
 modifiers ("\tF3", "\tShift+Del"). Modifiers follow patch 0004's rule (the Mac keys that give
 them in Wine; Ctrl, Shift and Alt in any order); a shortcut no Mac keys give stays off the
-label. Character shortcuts are unchanged (Ctrl first).
+label. Character shortcuts are unchanged (Ctrl first). Ins shows as the Mac Help key, which is
+Wine's Insert (kVK_Help). An item of the menu bar itself (a command with no menu) gets no key
+equivalent at all: unlike the menus' items it has no delegate keeping it display only, so its
+keys (F-keys, Esc, Ctrl+letters...) always go to the program.
 
 Window menu: while the program's menus are in the bar and one of its top-level menus has the
 title of Wine's Window menu, Wine's is hidden, so there is one Window menu, the program's.
@@ -122,10 +125,10 @@ index c0c61ee..581c5a0 100644
          }];
  
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 6e984a5..6cfcebe 100644
+index 6e984a5..8288cc6 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -192,12 +192,44 @@ static void update_key_repeat(void)
+@@ -192,12 +192,45 @@ static void update_key_repeat(void)
      NtUserCallOneParam(delay > 0, NtUserCallOneParam_SetKeyboardAutoRepeat);
  }
  
@@ -134,7 +137,8 @@ index 6e984a5..6cfcebe 100644
 +{
 +    static const struct { const char *name; unichar key; } keys[] = {
 +        { "Del", NSDeleteFunctionKey }, { "Delete", NSDeleteFunctionKey },
-+        { "Ins", NSInsertFunctionKey }, { "Insert", NSInsertFunctionKey },
++        /* Wine's Insert is the Mac Help key (kVK_Help), on PC keyboards' Insert */
++        { "Ins", NSHelpFunctionKey }, { "Insert", NSHelpFunctionKey },
 +        { "Home", NSHomeFunctionKey }, { "End", NSEndFunctionKey },
 +        { "PgUp", NSPageUpFunctionKey }, { "PageUp", NSPageUpFunctionKey }, { "Page Up", NSPageUpFunctionKey },
 +        { "PgDn", NSPageDownFunctionKey }, { "PgDown", NSPageDownFunctionKey },
@@ -172,7 +176,7 @@ index 6e984a5..6cfcebe 100644
  static NSString* mac_menu_title(NSString* text, NSString** key, NSEventModifierFlags* modifiers)
  {
      NSMutableString* title = [NSMutableString string];
-@@ -209,34 +241,39 @@ static void update_key_repeat(void)
+@@ -209,34 +242,39 @@ static void update_key_repeat(void)
      if (tab.location != NSNotFound)
      {
          NSArray* keys = [[text substringFromIndex:NSMaxRange(tab)] componentsSeparatedByString:@"+"];
@@ -236,7 +240,21 @@ index 6e984a5..6cfcebe 100644
          }
      }
  
-@@ -2784,6 +2821,7 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
+@@ -2766,6 +2804,13 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
+             return [NSMenuItem separatorItem];
+ 
+         title = mac_menu_title((NSString*)item->title, &key, &modifiers);
++        /* An item of the menu bar itself has no NSMenu delegate to keep its key equivalent display
++           only (menuHasKeyEquivalent:), so it gets none: the keys always reach the program. */
++        if (!item->depth && !item->submenu)
++        {
++            key = @"";
++            modifiers = 0;
++        }
+         menuItem = [[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:key] autorelease];
+         menuItem.keyEquivalentModifierMask = modifiers;
+         menuItem.enabled = !(item->flags & MACDRV_MENU_ITEM_DISABLED);
+@@ -2784,6 +2829,7 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
              menuItem.target = self;
              menuItem.action = @selector(chooseWindowsMenuItem:);
              menuItem.tag = item->id;
@@ -244,7 +262,7 @@ index 6e984a5..6cfcebe 100644
          }
          return menuItem;
      }
-@@ -2814,10 +2852,16 @@ - (NSArray*) menuItemsForWindowsItems:(const struct macdrv_menu_item*)items coun
+@@ -2814,10 +2860,16 @@ - (NSArray*) menuItemsForWindowsItems:(const struct macdrv_menu_item*)items coun
          return topItems;
      }
  
@@ -261,7 +279,7 @@ index 6e984a5..6cfcebe 100644
          [queue postEvent:event];
          macdrv_release_event(event);
      }
-@@ -2826,7 +2870,9 @@ - (void) chooseWindowsMenuItem:(NSMenuItem*)item
+@@ -2826,7 +2878,9 @@ - (void) chooseWindowsMenuItem:(NSMenuItem*)item
      /*
       * ---------- NSMenuDelegate methods ----------
       */
@@ -272,7 +290,7 @@ index 6e984a5..6cfcebe 100644
      - (void) menuNeedsUpdate:(NSMenu*)menu
      {
          WineApplicationController* controller = [WineApplicationController sharedController];
-@@ -2843,6 +2889,7 @@ - (void) menuNeedsUpdate:(NSMenu*)menu
+@@ -2843,6 +2897,7 @@ - (void) menuNeedsUpdate:(NSMenu*)menu
          query->window = [self retain];
          query->menu_update.hmenu = [parent.representedObject pointerValue];
          query->menu_update.pos = parent.tag;

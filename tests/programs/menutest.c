@@ -1,8 +1,9 @@
 /* menutest.exe: a 32-bit Win32 GUI program for tests/menubar.sh. Its window, "Ferry menu test",
  * has the menus File (New Ctrl+N 101, separator, Exit 102), View (Status Bar 201, checked),
  * Help (About 301 greyed, an owner-drawn item without text, a bitmap item "Logo"), Edit (Copy
- * Ctrl+C 501, also an accelerator; Find Next F3 502, Find Previous Shift+F3 503, Delete Del 504) and
- * Window (Cascade 601, Tile 602; the menu has MNS_NOTIFYBYPOS). It appends to the log file named by
+ * Ctrl+C 501, also an accelerator; Find Next F3 502, Find Previous Shift+F3 503, Delete Del 504,
+ * Insert Mode Ins 505), Window (Cascade 601, Tile 602; the menu has MNS_NOTIFYBYPOS) and a command
+ * item in the menu bar itself, Refresh F5 (701), with no menu. It appends to the log file named by
  * its first argument, one per line, the id of each WM_COMMAND and these messages:
  *   WM_MENUCOMMAND <pos> window|other     (other: lParam isn't the Window menu)
  *   WM_INITMENU bar|other                 (bar: wParam is the window's menu bar)
@@ -103,6 +104,7 @@ static HMENU create_menus(void)
     AppendMenuW(edit, MF_STRING, 502, L"Find &Next\tF3");
     AppendMenuW(edit, MF_STRING, 503, L"Find &Previous\tShift+F3");
     AppendMenuW(edit, MF_STRING, 504, L"&Delete\tDel");
+    AppendMenuW(edit, MF_STRING, 505, L"&Insert Mode\tIns");
 
     window_menu = CreatePopupMenu();
     AppendMenuW(window_menu, MF_STRING, 601, L"&Cascade");
@@ -114,6 +116,7 @@ static HMENU create_menus(void)
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)help, L"&Help");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)edit, L"&Edit");
     AppendMenuW(bar, MF_POPUP, (UINT_PTR)window_menu, L"&Window");
+    AppendMenuW(bar, MF_STRING, 701, L"&Refresh\tF5");
     return bar;
 }
 
