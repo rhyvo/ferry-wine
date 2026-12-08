@@ -45,7 +45,7 @@ How a Windows-side module (explorer here; comdlg32 for Mac Open and Save panels 
 - **Events later:** a request names a window and a message; the driver posts `PostMessage(hwnd, msg, MACDRV_EVENT_*, 0)` to it, through the requesting thread's Mac event queue (a `REQUEST_EVENT`), so it arrives on that window's thread like any message. The event can also bring another window's program forward (`activate`).
 - **Adding a request:** a code in `enum macdrv_request_code`, its struct in the header, and a case in `macdrv_request()` (`dlls/winemac.drv/macdrv_main.c`) that checks `size`.
 
-Requests now: `MACDRV_REQUEST_NOTIFY` (post or replace the notification of a window; `STATUS_SUCCESS` if posted, `STATUS_ACCESS_DENIED` if not allowed or still asking, `STATUS_NOT_FOUND` without the notifier app, `STATUS_UNSUCCESSFUL` without an answer) and `MACDRV_REQUEST_NOTIFY_REMOVE`.
+Requests now: `MACDRV_REQUEST_NOTIFY` (post or replace the notification of a window; `STATUS_SUCCESS` if posted, `STATUS_ACCESS_DENIED` if not allowed or still asking, `STATUS_NOT_FOUND` without the notifier app, `STATUS_UNSUCCESSFUL` without an answer) and `MACDRV_REQUEST_NOTIFY_REMOVE`; patch 0024 adds `MACDRV_REQUEST_PANEL`, `MACDRV_REQUEST_PANEL_STATE` and `MACDRV_REQUEST_PANEL_CANCEL` for Mac Open and Save panels ([panels.md](panels.md)), whose request carries its strings after a fixed header (its `size` says how long), the first 32-bit caller.
 
 ## Limits
 

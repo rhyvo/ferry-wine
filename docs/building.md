@@ -93,6 +93,9 @@ tests/launchers.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/balloontest.exe tests/programs/balloontest.c
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/balloontest32.exe tests/programs/balloontest.c
 tests/notify.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/balloontest.exe /tmp/balloontest32.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -municode -mwindows -o /tmp/filedlgtest.exe tests/programs/filedlgtest.c -lcomdlg32 -lole32 -lshell32 -luuid
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -municode -mwindows -o /tmp/filedlgtest32.exe tests/programs/filedlgtest.c -lcomdlg32 -lole32 -lshell32 -luuid
+tests/panels.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/filedlgtest.exe /tmp/filedlgtest32.exe
 build/local.sh conformance     # Wine's ntdll, kernel32 and user32 tests into ~/ferry-wine-build/out/conformance (about a minute)
 tests/conformance.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz ~/ferry-wine-build/out/conformance
 ```
