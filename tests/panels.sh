@@ -315,9 +315,10 @@ for bits in 64 32; do
     what="$exe fullscreen, display not captured"
     if start "$exe" fullscreen on && panel_up; then
         wins=$(pn windows "$pid")
-        read -r level _ _ width _ <<<"$(head -n 1 <<<"$wins")"
-        read -r flevel _ _ fwidth _ <<<"$(grep -E " 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
-        if [[ -n "$flevel" && "$width" != "$fwidth" ]] && (( level >= flevel )); then pass "$what: the panel is in front of the fullscreen window"
+        # the front window (the panel, whose size the Mac remembers) isn't the fullscreen one (at 0 0)
+        read -r level frame <<<"$(head -n 1 <<<"$wins")"
+        read -r flevel fframe <<<"$(grep -E "^[0-9-]+ 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
+        if [[ -n "$flevel" && "$frame" != "$fframe" ]] && (( level >= flevel )); then pass "$what: the panel is in front of the fullscreen window"
         else fail "$what: the panel isn't in front of the fullscreen window ($(tr '\n' '/' <<<"$wins"))"; fi
         pn press "$pid" Cancel || true
         done_
@@ -331,9 +332,9 @@ for bits in 64 32; do
         for when in shown "the program brought forward"; do
             [[ "$when" == shown ]] || { mb front "$pid" || true; sleep 2; }
             wins=$(pn windows "$pid")
-            read -r level _ _ width _ <<<"$(head -n 1 <<<"$wins")"
-            read -r flevel _ _ fwidth _ <<<"$(grep -E " 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
-            if [[ -n "$flevel" && "$width" != "$fwidth" ]] && (( level > flevel )); then pass "$what, $when: the panel is in front of the fullscreen window"
+            read -r level frame <<<"$(head -n 1 <<<"$wins")"
+            read -r flevel fframe <<<"$(grep -E "^[0-9-]+ 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
+            if [[ -n "$flevel" && "$frame" != "$fframe" ]] && (( level > flevel )); then pass "$what, $when: the panel is in front of the fullscreen window"
             else fail "$what, $when: the panel isn't in front of the fullscreen window ($(tr '\n' '/' <<<"$wins"))"; fi
         done
         pn press "$pid" Cancel || true
