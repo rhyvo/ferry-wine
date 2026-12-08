@@ -1,0 +1,458 @@
+Subject: winemac: Menu bar polish: menu-loop messages, key labels, one Window menu, MNS_NOTIFYBYPOS.
+
+On top of patch 0004 (Windows menus in the Mac menu bar) and 0021 (Mac Edit menu).
+
+Menu loop: when the first of the program's menus opens while the menu bar tracks, the window
+whose menus are in the bar gets what Windows sends when the user starts tracking a menu bar, in
+Windows' order: WM_ENTERMENULOOP (wParam FALSE), then WM_INITMENU with its menu bar, then the
+menu's WM_INITMENUPOPUP. When tracking ends it gets WM_EXITMENULOOP, through a new event
+(WINDOW_MENU_LOOP_EXITED) posted to that same window, even if another window became key
+meanwhile. Opening only the Apple, application or Wine menus sends nothing; so does an
+Accessibility client reading a closed menu.
+
+Key labels: a shortcut whose key is one Mac key gets a label: F1-F24, Del (forward delete),
+Ins, Home, End, Page Up/Down, the arrows, Esc, Enter, Tab and Backspace, with or without
+modifiers ("\tF3", "\tShift+Del"). Modifiers follow patch 0004's rule (the Mac keys that give
+them in Wine; Ctrl, Shift and Alt in any order); a shortcut no Mac keys give stays off the
+label. Character shortcuts are unchanged (Ctrl first).
+
+Window menu: while the program's menus are in the bar and one of its top-level menus has the
+title of Wine's Window menu, Wine's is hidden, so there is one Window menu, the program's.
+
+MNS_NOTIFYBYPOS: choosing an item sends WM_MENUCOMMAND (the item's position, its HMENU) instead
+of WM_COMMAND when its menu or the menu bar has that style, as Windows (and Wine's own menus) do.
+The WINDOW_MENU_COMMAND event carries the item's position and menu for it.
+
+Tested by tests/menubar.sh (checks j, k, l and m) with tests/programs/menutest.c.
+---
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index 3f7980d..ced23c3 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -101,6 +101,8 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     NSArray* installedWindowsMenuItems;
+     WineWindow* installedWindowsMenuOwner;
+     NSMenuItem* editMenuItem;
++    NSMenuItem* windowMenuItem;
++    WineWindow* menuLoopWindow;
+     BOOL menuBarTracking;
+     BOOL updatingWindowsMenu;
+ }
+@@ -127,6 +129,7 @@ - (double) ticksForEventTime:(NSTimeInterval)eventTime;
+ 
+     - (void) windowGotFocus:(WineWindow*)window;
+     - (void) updateWindowsMenus;
++    - (BOOL) enterMenuLoopForWindow:(WineWindow*)window;
+ 
+     - (BOOL) waitUntilQueryDone:(bool*)done timeout:(NSDate*)timeout processEvents:(BOOL)processEvents;
+ 
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index c0c61ee..581c5a0 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -229,6 +229,8 @@ - (void) dealloc
+         [installedWindowsMenuItems release];
+         [installedWindowsMenuOwner release];
+         [editMenuItem release];
++        [windowMenuItem release];
++        [menuLoopWindow release];
+         [eventQueues release];
+         [eventQueuesLock release];
+         if (requestsManipQueue) dispatch_release(requestsManipQueue);
+@@ -350,6 +352,9 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+             [item setTitle:WineLocalizedString(STRING_MENU_WINDOW)];
+             [item setSubmenu:submenu];
+             [mainMenu addItem:item];
++            [windowMenuItem release];
++            windowMenuItem = [item retain];
++            [self updateWineMenus];
+ 
+             [NSApp setMainMenu:mainMenu];
+             [NSApp setWindowsMenu:submenu];
+@@ -449,9 +454,34 @@ - (void) updateWindowsMenus
+         [installedWindowsMenuOwner release];
+         installedWindowsMenuOwner = installedWindowsMenuItems ? [owner retain] : nil;
+ 
+-        /* The Mac Edit menu only while the program's own menus aren't shown: theirs wins. A
+-           hidden item's key equivalents don't work either, so the keys go to the program. */
++        [self updateWineMenus];
++    }
++
++    /* The Mac Edit menu only while the program's own menus aren't shown: theirs wins. A hidden
++       item's key equivalents don't work either, so the keys go to the program. Wine's Window menu
++       only while the program has no top-level menu of the same name, so there is one Window menu. */
++    - (void) updateWineMenus
++    {
++        BOOL ownWindowMenu = NO;
++
+         [editMenuItem setHidden:[installedWindowsMenuItems count] > 0];
++        for (NSMenuItem* item in installedWindowsMenuItems)
++        {
++            if (windowMenuItem && [item.title caseInsensitiveCompare:windowMenuItem.title] == NSOrderedSame)
++                ownWindowMenu = YES;
++        }
++        [windowMenuItem setHidden:ownWindowMenu];
++    }
++
++    /* Windows sends WM_ENTERMENULOOP and WM_INITMENU when the user starts tracking a window's menu
++       bar, and WM_EXITMENULOOP when tracking ends. Here tracking starts for the window when the
++       first of its menus opens while the menu bar tracks (the Apple, application and Wine menus
++       send nothing), and the exit goes to the same window, even if another one became key. */
++    - (BOOL) enterMenuLoopForWindow:(WineWindow*)window
++    {
++        if (!menuBarTracking || menuLoopWindow) return NO;
++        menuLoopWindow = [window retain];
++        return YES;
+     }
+ 
+     - (BOOL) isEditMenuAction:(SEL)selector
+@@ -2011,6 +2041,14 @@ - (void) setupObservations
+                     usingBlock:^(NSNotification *note){
+             if ([note object] != [NSApp mainMenu]) return;
+             menuBarTracking = FALSE;
++            if (menuLoopWindow)
++            {
++                macdrv_event* event = macdrv_create_event(WINDOW_MENU_LOOP_EXITED, menuLoopWindow);
++                [menuLoopWindow.queue postEvent:event];
++                macdrv_release_event(event);
++                [menuLoopWindow release];
++                menuLoopWindow = nil;
++            }
+             [self updateWindowsMenus];
+         }];
+ 
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 6e984a5..d74eaa8 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -192,12 +192,44 @@ static void update_key_repeat(void)
+     NtUserCallOneParam(delay > 0, NtUserCallOneParam_SetKeyboardAutoRepeat);
+ }
+ 
++/* The Mac key equivalent for a Windows key name that is one Mac key ("F3", "Del", "PgUp"...), or nil. */
++static NSString* mac_key_for_windows_key(NSString* name)
++{
++    static const struct { const char *name; unichar key; } keys[] = {
++        { "Del", NSDeleteFunctionKey }, { "Delete", NSDeleteFunctionKey },
++        { "Ins", NSInsertFunctionKey }, { "Insert", NSInsertFunctionKey },
++        { "Home", NSHomeFunctionKey }, { "End", NSEndFunctionKey },
++        { "PgUp", NSPageUpFunctionKey }, { "PageUp", NSPageUpFunctionKey }, { "Page Up", NSPageUpFunctionKey },
++        { "PgDn", NSPageDownFunctionKey }, { "PgDown", NSPageDownFunctionKey },
++        { "PageDown", NSPageDownFunctionKey }, { "Page Down", NSPageDownFunctionKey },
++        { "Up", NSUpArrowFunctionKey }, { "Down", NSDownArrowFunctionKey },
++        { "Left", NSLeftArrowFunctionKey }, { "Right", NSRightArrowFunctionKey },
++        { "Esc", 0x1b }, { "Escape", 0x1b }, { "Enter", '\r' }, { "Tab", '\t' },
++        { "Backspace", NSBackspaceCharacter }, { "Bksp", NSBackspaceCharacter },
++    };
++    const char *str = name.UTF8String;
++    unsigned int i;
++    int n;
++    char end;
++
++    if (!str) return nil;
++    for (i = 0; i < sizeof(keys) / sizeof(keys[0]); i++)
++        if (!strcasecmp(str, keys[i].name)) return [NSString stringWithFormat:@"%C", keys[i].key];
++    if ((str[0] == 'F' || str[0] == 'f') && str[1] >= '1' && str[1] <= '9' &&
++        sscanf(str + 1, "%d%c", &n, &end) == 1 && n <= 24)
++        return [NSString stringWithFormat:@"%C", (unichar)(NSF1FunctionKey + n - 1)];
++    return nil;
++}
++
+ /* A Windows menu item's text as a Mac title: "&File" becomes "File" and "&&" becomes "&". A
+    "\tCtrl+N" shortcut leaves the title and becomes a key equivalent that shows the Mac keys
+    giving Ctrl+N in Wine: Ctrl is Control, or Command when a Command key is set to be Ctrl
+    (LeftCommandIsCtrl, RightCommandIsCtrl); Alt is Option when an Option key is set to be Alt
+-   (LeftOptionIsAlt, RightOptionIsAlt), else Command, which is Alt by default; Shift is Shift. A
+-   shortcut no Mac keys give is left out. It is shown only: the program handles its own keys. */
++   (LeftOptionIsAlt, RightOptionIsAlt), else Command, which is Alt by default; Shift is Shift. The
++   key is a character, which needs Ctrl among the modifiers, or a key that is one Mac key (F1-F24,
++   Del, Ins, Home, End, Page Up/Down, arrows, Esc, Enter, Tab, Backspace), with any of them or none
++   ("\tF3", "\tShift+Del"). A shortcut no Mac keys give is left out. It is shown only: the program
++   handles its own keys. */
+ static NSString* mac_menu_title(NSString* text, NSString** key, NSEventModifierFlags* modifiers)
+ {
+     NSMutableString* title = [NSMutableString string];
+@@ -209,34 +241,39 @@ static void update_key_repeat(void)
+     if (tab.location != NSNotFound)
+     {
+         NSArray* keys = [[text substringFromIndex:NSMaxRange(tab)] componentsSeparatedByString:@"+"];
++        NSString* named = mac_key_for_windows_key(keys.lastObject);
++        NSEventModifierFlags ctrl, alt = 0, flag, flags = 0;
+ 
+         text = [text substringToIndex:tab.location];
+-        if (keys.count >= 2 && [keys.lastObject length] == 1 &&
+-            [keys.firstObject caseInsensitiveCompare:@"Ctrl"] == NSOrderedSame)
++        ctrl = (left_command_is_ctrl || right_command_is_ctrl) ? NSEventModifierFlagCommand
++                                                               : NSEventModifierFlagControl;
++        if (left_option_is_alt || right_option_is_alt)
++            alt = NSEventModifierFlagOption;
++        else if (!left_command_is_ctrl || !right_command_is_ctrl)
++            alt = NSEventModifierFlagCommand;
++        for (i = 0; i + 1 < keys.count; i++)
+         {
+-            NSEventModifierFlags alt = 0, flag;
+-
+-            if (left_option_is_alt || right_option_is_alt)
+-                alt = NSEventModifierFlagOption;
+-            else if (!left_command_is_ctrl || !right_command_is_ctrl)
+-                alt = NSEventModifierFlagCommand;
+-            *modifiers = (left_command_is_ctrl || right_command_is_ctrl) ? NSEventModifierFlagCommand
+-                                                                         : NSEventModifierFlagControl;
+-            for (i = 1; i + 1 < keys.count; i++)
+-            {
+-                if ([keys[i] caseInsensitiveCompare:@"Shift"] == NSOrderedSame)
+-                    flag = NSEventModifierFlagShift;
+-                else if ([keys[i] caseInsensitiveCompare:@"Alt"] == NSOrderedSame)
+-                    flag = alt;
+-                else
+-                    flag = 0;
+-                if (!flag || (*modifiers & flag)) break;  /* no Mac key for it, or the same key twice */
+-                *modifiers |= flag;
+-            }
+-            if (i + 1 == keys.count)
+-                *key = [keys.lastObject lowercaseString];
++            if ([keys[i] caseInsensitiveCompare:@"Ctrl"] == NSOrderedSame)
++                flag = ctrl;
++            else if ([keys[i] caseInsensitiveCompare:@"Shift"] == NSOrderedSame)
++                flag = NSEventModifierFlagShift;
++            else if ([keys[i] caseInsensitiveCompare:@"Alt"] == NSOrderedSame)
++                flag = alt;
+             else
+-                *modifiers = 0;
++                flag = 0;
++            if (!flag || (flags & flag)) break;  /* no Mac key for it, or the same key twice */
++            flags |= flag;
++        }
++        if (i + 1 == keys.count && named)
++        {
++            *key = named;
++            *modifiers = flags;
++        }
++        else if (i + 1 == keys.count && [keys.lastObject length] == 1 && keys.count >= 2 &&
++                 [keys[0] caseInsensitiveCompare:@"Ctrl"] == NSOrderedSame)
++        {
++            *key = [keys.lastObject lowercaseString];
++            *modifiers = flags;
+         }
+     }
+ 
+@@ -2784,6 +2821,7 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
+             menuItem.target = self;
+             menuItem.action = @selector(chooseWindowsMenuItem:);
+             menuItem.tag = item->id;
++            menuItem.representedObject = @(item->pos);
+         }
+         return menuItem;
+     }
+@@ -2814,10 +2852,16 @@ - (NSArray*) menuItemsForWindowsItems:(const struct macdrv_menu_item*)items coun
+         return topItems;
+     }
+ 
++    /* An item was chosen: its id (WM_COMMAND), and its position and Windows menu (WM_MENUCOMMAND),
++       the menu its parent item opens; none for an item of the menu bar itself. */
+     - (void) chooseWindowsMenuItem:(NSMenuItem*)item
+     {
++        NSMenu* supermenu = item.menu.supermenu;
++        NSInteger index = supermenu ? [supermenu indexOfItemWithSubmenu:item.menu] : -1;
+         macdrv_event* event = macdrv_create_event(WINDOW_MENU_COMMAND, self);
+         event->window_menu_command.id = (unsigned int)item.tag;
++        event->window_menu_command.pos = [item.representedObject unsignedIntValue];
++        event->window_menu_command.hmenu = index >= 0 ? [[supermenu itemAtIndex:index].representedObject pointerValue] : NULL;
+         [queue postEvent:event];
+         macdrv_release_event(event);
+     }
+@@ -2826,7 +2870,9 @@ - (void) chooseWindowsMenuItem:(NSMenuItem*)item
+     /*
+      * ---------- NSMenuDelegate methods ----------
+      */
+-    /* A Windows menu is about to open: the program updates it first (WM_INITMENUPOPUP). */
++    /* A Windows menu is about to open: the program updates it first (WM_INITMENUPOPUP), after
++       WM_ENTERMENULOOP and WM_INITMENU if it is the first of its menus to open in this tracking of
++       the menu bar. */
+     - (void) menuNeedsUpdate:(NSMenu*)menu
+     {
+         WineApplicationController* controller = [WineApplicationController sharedController];
+@@ -2843,6 +2889,7 @@ - (void) menuNeedsUpdate:(NSMenu*)menu
+         query->window = [self retain];
+         query->menu_update.hmenu = [parent.representedObject pointerValue];
+         query->menu_update.pos = parent.tag;
++        query->menu_update.enter_menu_loop = [controller enterMenuLoopForWindow:self];
+         controller.updatingWindowsMenu = TRUE;
+         if ([self.queue query:query timeout:1])
+             menu.itemArray = [self menuItemsForWindowsItems:query->menu_update.items count:query->menu_update.count];
+diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
+index 2b07e97..0b38eb2 100644
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -61,6 +61,7 @@ static const char *dbgstr_event(int type)
+         "WINDOW_DRAG_END",
+         "WINDOW_FRAME_CHANGED",
+         "WINDOW_MENU_COMMAND",
++        "WINDOW_MENU_LOOP_EXITED",
+         "WINDOW_RESIZE_ENDED",
+         "WINDOW_RESTORE_REQUESTED",
+     };
+@@ -114,6 +115,7 @@ static macdrv_event_mask get_event_mask(DWORD mask)
+         event_mask |= event_mask_for_type(WINDOW_DID_UNMINIMIZE);
+         event_mask |= event_mask_for_type(WINDOW_FRAME_CHANGED);
+         event_mask |= event_mask_for_type(WINDOW_MENU_COMMAND);
++        event_mask |= event_mask_for_type(WINDOW_MENU_LOOP_EXITED);
+     }
+ 
+     if (mask & QS_SENDMESSAGE)
+@@ -403,6 +405,9 @@ void macdrv_handle_event(const macdrv_event *event)
+     case WINDOW_MENU_COMMAND:
+         macdrv_window_menu_command(hwnd, event);
+         break;
++    case WINDOW_MENU_LOOP_EXITED:
++        macdrv_window_menu_loop_exited(hwnd);
++        break;
+     case WINDOW_RESIZE_ENDED:
+         macdrv_window_resize_ended(hwnd);
+         break;
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index aba356c..b90083e 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -272,6 +272,7 @@ extern void macdrv_ime_set_text(HWND hwnd, CFStringRef text, bool complete,
+ extern void macdrv_window_close_requested(HWND hwnd);
+ extern void macdrv_window_frame_changed(HWND hwnd, const macdrv_event *event);
+ extern void macdrv_window_menu_command(HWND hwnd, const macdrv_event *event);
++extern void macdrv_window_menu_loop_exited(HWND hwnd);
+ extern bool macdrv_window_got_focus(HWND hwnd);
+ extern void macdrv_window_lost_focus(HWND hwnd);
+ extern void macdrv_app_quit_requested(const macdrv_event *event);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index c64ebbf..4989e8c 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -301,6 +301,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+     WINDOW_DRAG_END,
+     WINDOW_FRAME_CHANGED,
+     WINDOW_MENU_COMMAND,
++    WINDOW_MENU_LOOP_EXITED,
+     WINDOW_RESIZE_ENDED,
+     WINDOW_RESTORE_REQUESTED,
+     NUM_EVENT_TYPES
+@@ -401,6 +402,8 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+         }                                           window_frame_changed;
+         struct {
+             unsigned int    id;
++            unsigned int    pos;    /* the item's position in its Windows menu */
++            void           *hmenu;  /* that menu; NULL for the menu bar itself */
+         }                                           window_menu_command;
+         struct {
+             bool    keep_frame;
+@@ -448,6 +451,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+             unsigned int                pos;
+             struct macdrv_menu_item    *items;
+             unsigned int                count;
++            int                         enter_menu_loop;    /* send WM_ENTERMENULOOP and WM_INITMENU first */
+         }                                           menu_update;
+     };
+ } macdrv_query;
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index c53f1fe..6389734 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1349,6 +1349,18 @@ void macdrv_free_menu_items(struct macdrv_menu_item *items, unsigned int count)
+ }
+ 
+ 
++/***********************************************************************
++ *              get_window_menu
++ *
++ * The menu bar of a window: a child window's GWLP_ID is its id, not a menu.
++ */
++static HMENU get_window_menu(HWND hwnd)
++{
++    if ((NtUserGetWindowLongW(hwnd, GWL_STYLE) & (WS_CHILD | WS_POPUP)) == WS_CHILD) return 0;
++    return (HMENU)NtUserGetWindowLongPtrW(hwnd, GWLP_ID);
++}
++
++
+ /***********************************************************************
+  *              sync_window_menu
+  *
+@@ -1359,13 +1371,11 @@ static void sync_window_menu(HWND hwnd)
+     struct macdrv_menu_item *items = NULL;
+     unsigned int count = 0, size = 0;
+     struct macdrv_win_data *data;
+-    HMENU menu = 0;
++    HMENU menu;
+ 
+     if (!windows_menus_in_menu_bar) return;
+ 
+-    if ((NtUserGetWindowLongW(hwnd, GWL_STYLE) & (WS_CHILD | WS_POPUP)) != WS_CHILD)
+-        menu = (HMENU)NtUserGetWindowLongPtrW(hwnd, GWLP_ID);
+-    if (menu) add_menu_items(menu, 0, &items, &count, &size);
++    if ((menu = get_window_menu(hwnd))) add_menu_items(menu, 0, &items, &count, &size);
+ 
+     if ((data = get_win_data(hwnd)))
+     {
+@@ -2282,15 +2292,22 @@ bool query_min_max_info(HWND hwnd)
+  *              query_menu_update
+  *
+  * Handler for QUERY_MENU_UPDATE query: a menu of the window is about to open in the Mac menu bar.
+- * The program updates it as for a Windows menu, then its current items go back to Cocoa.
++ * The program updates it as for a Windows menu, then its current items go back to Cocoa. For the
++ * first of the program's menus to open while the menu bar tracks, the program gets what Windows
++ * sends when the user starts tracking a menu bar first: WM_ENTERMENULOOP, then WM_INITMENU.
+  */
+ bool query_menu_update(HWND hwnd, macdrv_query *query)
+ {
+     HMENU menu = query->menu_update.hmenu;
+     unsigned int size = 0;
+ 
+-    TRACE("hwnd %p menu %p\n", hwnd, menu);
++    TRACE("hwnd %p menu %p enter %d\n", hwnd, menu, query->menu_update.enter_menu_loop);
+ 
++    if (query->menu_update.enter_menu_loop)
++    {
++        send_message(hwnd, WM_ENTERMENULOOP, FALSE, 0);
++        send_message(hwnd, WM_INITMENU, (WPARAM)get_window_menu(hwnd), 0);
++    }
+     if ((INT)NtUserGetMenuItemCount(menu) < 0) return false;
+     send_message(hwnd, WM_INITMENUPOPUP, (WPARAM)menu, MAKELPARAM(query->menu_update.pos, FALSE));
+     add_menu_items(menu, 0, &query->menu_update.items, &query->menu_update.count, &size);
+@@ -2302,11 +2319,38 @@ bool query_menu_update(HWND hwnd, macdrv_query *query)
+  *              macdrv_window_menu_command
+  *
+  * Handler for WINDOW_MENU_COMMAND events: an item of the window's menu was chosen in the Mac menu bar.
++ * As on Windows, the program gets WM_MENUCOMMAND (the item's position and its menu) instead of
++ * WM_COMMAND when that menu or the menu bar has the MNS_NOTIFYBYPOS style.
+  */
+ void macdrv_window_menu_command(HWND hwnd, const macdrv_event *event)
+ {
+-    TRACE("hwnd %p id %u\n", hwnd, event->window_menu_command.id);
+-    if (hwnd) NtUserPostMessage(hwnd, WM_COMMAND, MAKEWPARAM(event->window_menu_command.id, 0), 0);
++    MENUINFO info = { .cbSize = sizeof(info), .fMask = MIM_STYLE }, bar_info = info;
++    HMENU bar, menu;
++
++    TRACE("hwnd %p id %u pos %u menu %p\n", hwnd, event->window_menu_command.id,
++          event->window_menu_command.pos, event->window_menu_command.hmenu);
++    if (!hwnd) return;
++
++    bar = get_window_menu(hwnd);
++    menu = event->window_menu_command.hmenu ? event->window_menu_command.hmenu : bar;
++    if ((menu && NtUserGetMenuInfo(menu, &info) && (info.dwStyle & MNS_NOTIFYBYPOS)) ||
++        (bar && NtUserGetMenuInfo(bar, &bar_info) && (bar_info.dwStyle & MNS_NOTIFYBYPOS)))
++        NtUserPostMessage(hwnd, WM_MENUCOMMAND, event->window_menu_command.pos, (LPARAM)menu);
++    else
++        NtUserPostMessage(hwnd, WM_COMMAND, MAKEWPARAM(event->window_menu_command.id, 0), 0);
++}
++
++
++/***********************************************************************
++ *              macdrv_window_menu_loop_exited
++ *
++ * Handler for WINDOW_MENU_LOOP_EXITED events: the menu bar stopped tracking after one of the
++ * window's menus had opened (and the window got WM_ENTERMENULOOP).
++ */
++void macdrv_window_menu_loop_exited(HWND hwnd)
++{
++    TRACE("hwnd %p\n", hwnd);
++    if (hwnd) send_message(hwnd, WM_EXITMENULOOP, FALSE, 0);
+ }
+ 
+ 

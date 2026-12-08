@@ -19,7 +19,7 @@ shortcuts don't act either, so those keys go to the program as before.
 
 Not ported: the removal of other Edit-action key equivalents while a Wine window is key
 with the menu off (nothing in this engine's menus has them). Tested by tests/menubar.sh (checks
-j, k and l; tests/programs/menutest.c now has an Edit menu with Copy Ctrl+C).
+n, o and p; tests/programs/menutest.c now has an Edit menu with Copy Ctrl+C).
 ---
 diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
 index 5faf558..39d60ea 100644
