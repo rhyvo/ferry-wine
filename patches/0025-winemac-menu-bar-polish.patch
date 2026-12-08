@@ -122,7 +122,7 @@ index c0c61ee..581c5a0 100644
          }];
  
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 6e984a5..d74eaa8 100644
+index 6e984a5..6cfcebe 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
 @@ -192,12 +192,44 @@ static void update_key_repeat(void)
@@ -165,10 +165,10 @@ index 6e984a5..d74eaa8 100644
 -   (LeftOptionIsAlt, RightOptionIsAlt), else Command, which is Alt by default; Shift is Shift. A
 -   shortcut no Mac keys give is left out. It is shown only: the program handles its own keys. */
 +   (LeftOptionIsAlt, RightOptionIsAlt), else Command, which is Alt by default; Shift is Shift. The
-+   key is a character, which needs Ctrl among the modifiers, or a key that is one Mac key (F1-F24,
-+   Del, Ins, Home, End, Page Up/Down, arrows, Esc, Enter, Tab, Backspace), with any of them or none
-+   ("\tF3", "\tShift+Del"). A shortcut no Mac keys give is left out. It is shown only: the program
-+   handles its own keys. */
++   key is a character, with Ctrl first ("Ctrl+N", "Ctrl+Shift+N"), or a key that is one Mac key
++   (F1-F24, Del, Ins, Home, End, Page Up/Down, arrows, Esc, Enter, Tab, Backspace) with any of them
++   in any order, or none ("\tF3", "\tShift+Del"). A shortcut no Mac keys give is left out. It is
++   shown only: the program handles its own keys. */
  static NSString* mac_menu_title(NSString* text, NSString** key, NSEventModifierFlags* modifiers)
  {
      NSMutableString* title = [NSMutableString string];
