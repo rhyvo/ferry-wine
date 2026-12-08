@@ -58,7 +58,8 @@ func menuItems(_ a: AXUIElement, _ path: [String]) -> (AXUIElement, [AXUIElement
     return (element, children(menu))
 }
 
-// A key without a character (F3, forward delete...) shows as a menu glyph: Carbon's kMenu…Glyph codes.
+// A key without a printable character (F3, forward delete...) shows as a menu glyph, Carbon's
+// kMenu…Glyph codes; its "character" is then one of AppKit's private-use function-key characters.
 let glyphs: [Int: String] = [
     0x02: "⇥", 0x0A: "⌦", 0x0B: "↩", 0x17: "⌫", 0x1B: "⎋", 0x62: "⇞", 0x6B: "⇟", 0x64: "←", 0x65: "→",
     0x68: "↑", 0x6A: "↓", 0x66: "↖", 0x69: "↘", 0x67: "Help",
@@ -69,7 +70,7 @@ let glyphs: [Int: String] = [
 
 func shortcut(_ item: AXUIElement) -> String {
     var char = attr(item, kAXMenuItemCmdCharAttribute) as? String ?? ""
-    if char.isEmpty, let glyph = attr(item, kAXMenuItemCmdGlyphAttribute) as? Int, glyph != 0 {
+    if let glyph = attr(item, kAXMenuItemCmdGlyphAttribute) as? Int, glyph != 0 {
         char = glyphs[glyph] ?? "glyph\(glyph)"
     }
     guard !char.isEmpty else { return "" }
@@ -122,6 +123,9 @@ case ("items", 3):
         print("\(title(item))\t\(enabled)\t\(mark.isEmpty ? "-" : "checked")\t\(shortcut(item))")
     }
     if let menu = submenu(top) { _ = AXUIElementPerformAction(menu, kAXCancelAction as CFString) }
+    // Cancelling the menu alone can close it while AppKit keeps tracking the menu bar (no
+    // NSMenuDidEndTrackingNotification, so no WM_EXITMENULOOP); cancelling its title ends that too.
+    _ = AXUIElementPerformAction(top, kAXCancelAction as CFString)
 case ("press", 4...):
     let (_, items) = menuItems(app(args[1]), Array(args[2..<(args.count - 1)]))
     guard let item = items.first(where: { title($0) == args.last! }) else { fail("no item \(args.last!)") }
