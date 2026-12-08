@@ -13,6 +13,8 @@
 //   panels.swift name <pid> <text>        types the Save panel's name field
 //   panels.swift select <pid> <name…>     selects those files in the panel's folder (clicks)
 //   panels.swift press <pid> <OK|Cancel>  presses the panel's Open/Save or Cancel button
+//   panels.swift windows <pid>            the app's windows on screen, front to back:
+//                                         "<level> <x> <y> <width> <height>"
 //   panels.swift layer <pid> <title>      prints the window level of that window of the app and
 //                                         the level of a captured display's shield ("<level> <shield>")
 import AppKit
@@ -169,8 +171,10 @@ case ("select", 3...):
         return nil
     }
     let p = needPanel(args[1])
+    // the folder's files may still be coming in
+    for _ in 0..<20 where !args.dropFirst(2).allSatisfy({ item(p, $0, 0) != nil }) { usleep(250_000) }
     _ = AXUIElementSetAttributeValue(app(args[1]), kAXFrontmostAttribute as CFString, kCFBooleanTrue)
-    usleep(300_000)
+    usleep(600_000)
     let source = CGEventSource(stateID: .hidSystemState)
     for (i, name) in args.dropFirst(2).enumerated() {
         guard let e = item(p, name, 0), let posValue = attr(e, kAXPositionAttribute), let sizeValue = attr(e, kAXSizeAttribute) else {
@@ -192,6 +196,13 @@ case ("press", 3):
     let id = args[2] == "OK" ? "OKButton" : "CancelButton"
     guard let button = all(needPanel(args[1])).first(where: { ident($0) == id }) else { fail("no \(args[2]) button") }
     exit(press(button) ? 0 : 1)
+case ("windows", 2):
+    // every on-screen window of the app, front to back: "<level> <x> <y> <width> <height>"
+    for info in CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+        where info[kCGWindowOwnerPID as String] as? pid_t == pid_t(args[1]) {
+        let b = info[kCGWindowBounds as String] as? [String: CGFloat] ?? [:]
+        print("\(info[kCGWindowLayer as String] as? Int ?? 0) \(Int(b["X"] ?? 0)) \(Int(b["Y"] ?? 0)) \(Int(b["Width"] ?? 0)) \(Int(b["Height"] ?? 0))")
+    }
 case ("layer", 3):
     // The AX window's frame finds it among the app's windows in the window server's list (which
     // gives levels without Screen Recording permission, but no titles).
@@ -211,5 +222,5 @@ case ("layer", 3):
     }
     fail("window \(args[2]) isn't on screen")
 default:
-    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | press <pid> <OK|Cancel> | layer <pid> <title>")
+    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | press <pid> <OK|Cancel> | windows <pid> | layer <pid> <title>")
 }

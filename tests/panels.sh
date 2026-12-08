@@ -155,7 +155,7 @@ for bits in 64 32; do
             if [[ $bits == 64 ]]; then
                 pn goto "$pid" "$files/a.txt"; pn press "$pid" OK || true
                 done_
-                expect ret 1; expect file "$W\\a.txt"; expect offset $(( ${#W} + 1 )); expect ext $(( ${#W} + 4 ))
+                expect ret 1; expect file "$W\\a.txt"; expect offset $(( ${#W} + 1 )); expect ext $(( ${#W} + 3 ))
                 expect filter 1; expect title a.txt
             else
                 pn choose "$pid" "All (*.*)" || true
@@ -179,7 +179,7 @@ for bits in 64 32; do
         [[ "$how" == *" save-panel "* ]] && pass "$what: a Save panel" || fail "$what: not a Save panel ($how)"
         pn goto "$pid" "$files"; pn press "$pid" OK || true
         done_
-        expect ret 1; expect file "$W\\notes.txt"; expect ext $(( ${#W} + 8 ))
+        expect ret 1; expect file "$W\\notes.txt"; expect ext $(( ${#W} + 7 ))
     else done_ 40; fi
 
     what="$exe open-small-buffer"
@@ -259,9 +259,23 @@ for bits in 64 32; do
     what="$exe hook"; start "$exe" hook on && { windows_dialog "the program uses a hook (OFN_ENABLEHOOK)"; done_; }
     what="$exe customize-edit"; start "$exe" customize-edit on && { windows_dialog "unsupported customize control (edit box)"; done_; }
 
+    # A fullscreen window the display isn't captured for (Wine's default): the panel is a sheet on
+    # it, in front of it.
+    what="$exe fullscreen, display not captured"
+    if start "$exe" fullscreen on && panel_up; then
+        wins=$(pn windows "$pid")
+        read -r level _ _ width _ <<<"$(head -n 1 <<<"$wins")"
+        read -r flevel _ _ fwidth _ <<<"$(grep -E " 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
+        if [[ -n "$flevel" && "$width" != "$fwidth" ]] && (( level >= flevel )); then pass "$what: the panel is in front of the fullscreen window"
+        else fail "$what: the panel isn't in front of the fullscreen window ($(tr '\n' '/' <<<"$wins"))"; fi
+        pn press "$pid" Cancel || true
+        done_
+    else done_ 40; fi
+
     what="$exe fullscreen"
     WINE_TIMEOUT=60 run_wine "$prefix" reg add 'HKCU\Software\Wine\Mac Driver' /v CaptureDisplaysForFullscreen /d y /f >/dev/null 2>&1
     if start "$exe" fullscreen on; then
+        mb front "$pid" || true   # Wine captures the display only while the app is active
         windows_dialog "the display is captured by a fullscreen program"
         if layer=$(pn layer "$pid" Open 2>/dev/null); then
             read -r level shield <<<"$layer"
