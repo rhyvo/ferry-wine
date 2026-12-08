@@ -14,7 +14,7 @@
 | `build/local.sh` | Builds the engine on a Mac, for trying patches (see [Building on a Mac](#building-on-a-mac)). |
 | `build/macports.sh` | Installs MacPorts, Gcenx's overlay and the build's dependencies (CI). |
 | `build/build.sh` | Fetches Wine and Wine Staging at `VERSION`, applies Staging and `patches/series`, then configures, builds and installs. |
-| `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`. |
+| `build/package.sh` | Packages the build as `ferry-wine-<tag>-macos-x64.tar.xz`, with the notifier app built from `notifier/notifier.m` (Mac notifications, [notifications.md](notifications.md)). |
 | `.github/workflows/build.yml` | Builds, tests and publishes each release. |
 | `.github/workflows/follow-staging.yml` | Daily check for a new Wine Staging in Gcenx's recipe: bumps `VERSION` and the pin, checks the patches still apply and tags the new release (see [Releases](#releases)). |
 | `docs/` | Notes behind the patches, such as [steam-window-findings.md](steam-window-findings.md) and [launcher-findings.md](launcher-findings.md) (patch 0002). |
@@ -33,6 +33,7 @@ The archive has the same layout as Gcenx's `wine-staging-*-macos-x64.tar.xz`:
 Ferry Wine.app/Contents/Resources/wine/bin/{wine,wineserver,…}
 Ferry Wine.app/Contents/Resources/wine/lib/   Wine, plus the libraries it needs (FreeType, GnuTLS, SDL2, MoltenVK, GStreamer.framework, …)
 Ferry Wine.app/Contents/Resources/wine/share/ Wine's data, Wine Gecko and Wine Mono, and licences (share/doc)
+Ferry Wine.app/Contents/Helpers/Ferry Wine.app  the notifier app, which posts Mac notifications for Wine (patch 0023)
 ```
 
 It's self-contained: Wine finds its libraries through rpaths, with no `DYLD_*` variables.
@@ -89,6 +90,9 @@ tests/msync.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/syn
 tests/msync-leak.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/leakcheck.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/proclist.exe tests/programs/proclist.c -lntdll
 tests/launchers.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/proclist.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/balloontest.exe tests/programs/balloontest.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/balloontest32.exe tests/programs/balloontest.c
+tests/notify.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/balloontest.exe /tmp/balloontest32.exe
 build/local.sh conformance     # Wine's ntdll, kernel32 and user32 tests into ~/ferry-wine-build/out/conformance (about a minute)
 tests/conformance.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz ~/ferry-wine-build/out/conformance
 ```

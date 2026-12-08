@@ -35,9 +35,9 @@ fi
 
 # 0. Runs on Ferry's minimum macOS: no binary in the engine may need a newer one.
 MIN_MACOS=14.0
-too_new=$(macho_too_new "$ENGINE_DIR" "$MIN_MACOS")
+too_new=$(macho_too_new "${ENGINE_DIR%/Contents/Resources/wine}" "$MIN_MACOS")   # Wine and the notifier app
 if [[ -z "$too_new" ]]; then pass "every Mach-O runs on macOS $MIN_MACOS"
-else fail "Mach-O files need a macOS newer than $MIN_MACOS:"; sed "s|$ENGINE_DIR/||" <<<"$too_new"; fi
+else fail "Mach-O files need a macOS newer than $MIN_MACOS:"; sed "s|${ENGINE_DIR%/Contents/Resources/wine}/||" <<<"$too_new"; fi
 
 new_prefix prefix
 log="$prefix.log"

@@ -227,6 +227,42 @@ for f in "${wine_bins[@]}" "$LIB"/*.dylib; do
 done
 codesign --force --deep --sign - "$LIB/GStreamer.framework"
 
+echo "==> Notifier app (Mac notifications, patch 0023; notifier/notifier.m)"
+# Wine's processes can't post Mac notifications (macOS allows only app bundles), so the Mac driver
+# has this app post them; macOS shows them, and asks for permission, as "Ferry Wine".
+NOTIFIER="$APP/Contents/Helpers/Ferry Wine.app"
+mkdir -p "$NOTIFIER/Contents/MacOS"
+xcrun clang -arch x86_64 -mmacosx-version-min=14.0 -fobjc-arc -O2 -Wall \
+    -framework Cocoa -framework UserNotifications \
+    -o "$NOTIFIER/Contents/MacOS/Ferry Wine" "$ROOT/notifier/notifier.m"
+cat > "$NOTIFIER/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Ferry Wine</string>
+	<key>CFBundleExecutable</key>
+	<string>Ferry Wine</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.rhyvo.ferry-wine.notifier</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>$VERSION</string>
+	<key>CFBundleVersion</key>
+	<string>$TAG</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+</dict>
+</plist>
+EOF
+codesign --force --sign - "$NOTIFIER"
+
 echo "==> Bundle"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 cat > "$APP/Contents/Info.plist" <<EOF

@@ -1,0 +1,1078 @@
+Subject: winemac, explorer, shell32: Tray balloons as Mac notifications (FERRY_MAC_NOTIFICATIONS=on).
+
+A program's tray balloon (Shell_NotifyIcon with NIF_INFO) shows as a Mac notification from
+"Ferry Wine" when the program's environment has FERRY_MAC_NOTIFICATIONS=on. Clicking it brings the
+program forward and sends it NIN_BALLOONUSERCLICK; closing it sends NIN_BALLOONTIMEOUT; posting it,
+NIN_BALLOONSHOW; the program taking it away (empty text), NIN_BALLOONHIDE. When it isn't posted
+(unset, permission not decided yet - the first one asks - or turned off, no notifier app, no
+answer), Wine's own balloon shows, pointing at the top right of the screen. Before, a Mac showed no
+balloon at all: the Mac driver shows tray icons in the menu bar and explorer drew balloons only for
+icons in its own tray.
+
+macOS posts notifications only for app bundles, and Wine's processes aren't one, so the notifier
+app Ferry Wine.app/Contents/Helpers/Ferry Wine.app (ferry-wine's notifier/notifier.m, built by
+build/package.sh) posts them; see docs/notifications.md.
+
+- shell32: adds NIF_WINE_MAC_NOTIFICATION to a balloon's uFlags when the program has the variable
+  (explorer is shared by the prefix's programs; each keeps its own choice).
+- explorer: keeps a hidden record of each icon the display driver shows, for its balloons; asks the
+  Mac driver to post a flagged balloon and shows Wine's balloon if it says it didn't; turns the
+  driver's events into NIN_BALLOON* messages.
+- winemac.drv: exports __wine_macdrv_request (include/wine/macdrv_request.h), a synchronous request
+  call for Wine's Windows-side modules whose structs have the same layout in 32- and 64-bit code;
+  later events are posted to a window the request names (REQUEST_EVENT on the caller's event
+  queue). MACDRV_REQUEST_NOTIFY / _REMOVE start the notifier (cocoa_notify.m) and talk to it over
+  its stdin and stdout. WM_MACDRV_ACTIVATE_APP brings a program forward after a click.
+
+Tested by tests/notify.sh (tests/programs/balloontest.c, 64- and 32-bit).
+---
+diff --git a/dlls/shell32/systray.c b/dlls/shell32/systray.c
+index 6f69af6..a15fa78 100644
+--- a/dlls/shell32/systray.c
++++ b/dlls/shell32/systray.c
+@@ -65,6 +65,18 @@ struct notify_data  /* platform-independent format for NOTIFYICONDATA */
+     BYTE icon_data[];
+ };
+ 
++/* Ferry: added to uFlags with NIF_INFO when this program has FERRY_MAC_NOTIFICATIONS=on, so explorer
++   (shared by the prefix's programs) shows its balloons as Mac notifications */
++#define NIF_WINE_MAC_NOTIFICATION 0x80000000
++
++static BOOL mac_notifications(void)
++{
++    WCHAR value[4];
++
++    return GetEnvironmentVariableW( L"FERRY_MAC_NOTIFICATIONS", value, ARRAY_SIZE(value) ) == 2 &&
++           !wcscmp( value, L"on" );
++}
++
+ 
+ /*************************************************************************
+  * Shell_NotifyIcon			[SHELL32.296]
+@@ -263,7 +275,8 @@ BOOL WINAPI Shell_NotifyIconW(DWORD dwMessage, PNOTIFYICONDATAW nid)
+ 
+     data->hWnd   = HandleToLong( nid->hWnd );
+     data->uID    = nid->uID;
+-    data->uFlags = nid->uFlags;
++    data->uFlags = nid->uFlags & ~NIF_WINE_MAC_NOTIFICATION;
++    if ((data->uFlags & NIF_INFO) && mac_notifications()) data->uFlags |= NIF_WINE_MAC_NOTIFICATION;
+     if (data->uFlags & NIF_MESSAGE)
+         data->uCallbackMessage = nid->uCallbackMessage;
+     if (data->uFlags & NIF_TIP)
+diff --git a/dlls/winemac.drv/Makefile.in b/dlls/winemac.drv/Makefile.in
+index 7efe299..f86ba6b 100644
+--- a/dlls/winemac.drv/Makefile.in
++++ b/dlls/winemac.drv/Makefile.in
+@@ -25,6 +25,7 @@ SOURCES = \
+ 	cocoa_display.m \
+ 	cocoa_event.m \
+ 	cocoa_main.m \
++	cocoa_notify.m \
+ 	cocoa_opengl.m \
+ 	cocoa_status_item.m \
+ 	cocoa_window.m \
+@@ -42,4 +43,5 @@ SOURCES = \
+ 	systray.c \
+ 	vulkan.c \
+ 	window.c \
++	winemac.drv.spec \
+ 	winemac.rc
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 15c6f80..b31691a 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -2632,6 +2632,18 @@ void macdrv_get_input_source_info(CFDataRef* uchr, CGEventSourceKeyboardType* ke
+     });
+ }
+ 
++/***********************************************************************
++ *              macdrv_activate_app
++ *
++ * Ferry: brings this app forward (one of its Mac notifications was clicked).
++ */
++void macdrv_activate_app(void)
++{
++    OnMainThreadAsync(^{
++        [[WineApplicationController sharedController] tryToActivateIgnoringOtherApps:YES];
++    });
++}
++
+ /***********************************************************************
+  *              macdrv_beep
+  *
+diff --git a/dlls/winemac.drv/cocoa_notify.m b/dlls/winemac.drv/cocoa_notify.m
+new file mode 100644
+index 0000000..840ad1a
+--- /dev/null
++++ b/dlls/winemac.drv/cocoa_notify.m
+@@ -0,0 +1,335 @@
++/*
++ * MACDRV Mac notifications, posted by Ferry Wine's notifier app
++ *
++ * Copyright 2026 Rhyvo
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#import "config.h"
++#import "macdrv.h"
++
++#include <dlfcn.h>
++#include <fcntl.h>
++#include <unistd.h>
++
++#import <Cocoa/Cocoa.h>
++#import "cocoa_event.h"
++
++#pragma GCC diagnostic ignored "-Wdeclaration-after-statement"
++
++WINE_DEFAULT_DEBUG_CHANNEL(systray);
++
++/* macOS lets only an app bundle post notifications, and Wine's processes aren't one. So Ferry Wine's
++   notifier app (Ferry Wine.app/Contents/Helpers/Ferry Wine.app, from ferry-wine's notifier/notifier.m)
++   posts them for this process. It is started on the first notification and talks over its stdin
++   and stdout, one JSON object per line (see notifier.m); macOS shows its notifications as
++   "Ferry Wine". */
++
++/* How long a notification waits for the notifier's answer (the first one also starts it). */
++static const NSTimeInterval reply_timeout = 5;
++
++
++@interface WineNotifier : NSObject
++{
++    NSTask *task;
++    int input;                      /* the notifier's stdin */
++    NSMutableData *output;          /* what it wrote that isn't a whole line yet */
++    NSMutableDictionary *posted;    /* identifier -> @[queue, hwnd, msg, owner] */
++    NSLock *requestLock;            /* one request waits for an answer at a time */
++    NSString *awaited;              /* the identifier whose answer is awaited */
++    NSDictionary *answer;
++    dispatch_semaphore_t answered;
++}
++@end
++
++@implementation WineNotifier
++
++    - (id) init
++    {
++        if ((self = [super init]))
++        {
++            input = -1;
++            output = [[NSMutableData alloc] init];
++            posted = [[NSMutableDictionary alloc] init];
++            requestLock = [[NSLock alloc] init];
++            answered = dispatch_semaphore_create(0);
++        }
++        return self;
++    }
++
++    /* Ferry Wine.app/Contents/Helpers/Ferry Wine.app's executable, found from winemac.so's place
++       in Ferry Wine.app/Contents/Resources/wine/lib/wine/x86_64-unix. */
++    + (NSString*) notifierPath
++    {
++        Dl_info info;
++        NSString *contents;
++        int i;
++
++        if (!dladdr((void*)macdrv_post_notification, &info) || !info.dli_fname) return nil;
++        contents = [[NSFileManager defaultManager] stringWithFileSystemRepresentation:info.dli_fname
++                                                                                length:strlen(info.dli_fname)];
++        for (i = 0; i < 6; i++) contents = [contents stringByDeletingLastPathComponent];
++        if (![[contents lastPathComponent] isEqualToString:@"Contents"]) return nil;
++        return [contents stringByAppendingPathComponent:@"Helpers/Ferry Wine.app/Contents/MacOS/Ferry Wine"];
++    }
++
++    /* Starts the notifier if it isn't running. Called with self locked. */
++    - (BOOL) start
++    {
++        NSString *path;
++        NSTask *newTask;
++        NSPipe *inPipe, *outPipe;
++        NSMutableDictionary *env;
++        NSDictionary *ourEnv = [[NSProcessInfo processInfo] environment];
++        NSError *error = nil;
++
++        if (task) return YES;
++        if (!(path = [WineNotifier notifierPath]) || ![[NSFileManager defaultManager] isExecutableFileAtPath:path])
++        {
++            WARN("no notifier app at %s\n", path ? [path UTF8String] : "(Ferry Wine.app not found)");
++            return NO;
++        }
++
++        /* Not Wine's environment: it is an app of its own, and isn't one of the prefix's processes. */
++        env = [NSMutableDictionary dictionary];
++        for (NSString *name in @[@"HOME", @"USER", @"LOGNAME", @"TMPDIR", @"LANG", @"PATH"])
++            if (ourEnv[name]) env[name] = ourEnv[name];
++
++        inPipe = [NSPipe pipe];
++        outPipe = [NSPipe pipe];
++        newTask = [[NSTask alloc] init];
++        newTask.executableURL = [NSURL fileURLWithPath:path];
++        newTask.arguments = @[@"--engine"];
++        newTask.environment = env;
++        newTask.currentDirectoryURL = [NSURL fileURLWithPath:@"/"];
++        newTask.standardInput = inPipe;
++        newTask.standardOutput = outPipe;
++        outPipe.fileHandleForReading.readabilityHandler = ^(NSFileHandle *handle){
++            NSData *data = handle.availableData;
++            if (data.length) [self received:data];
++            else handle.readabilityHandler = nil;
++        };
++        newTask.terminationHandler = ^(NSTask *ended){
++            [self ended:ended];
++        };
++        if (![newTask launchAndReturnError:&error])
++        {
++            WARN("couldn't start the notifier: %s\n", [[error description] UTF8String]);
++            [newTask release];
++            return NO;
++        }
++        task = newTask;
++        input = dup(inPipe.fileHandleForWriting.fileDescriptor);
++        fcntl(input, F_SETNOSIGPIPE, 1);
++        [inPipe.fileHandleForWriting closeFile];
++        TRACE("started the notifier, pid %d\n", task.processIdentifier);
++        return YES;
++    }
++
++    - (void) ended:(NSTask*)ended
++    {
++        @synchronized(self)
++        {
++            if (task != ended) return;
++            WARN("the notifier ended (status %d)\n", ended.terminationStatus);
++            [task release];
++            task = nil;
++            if (input >= 0) close(input);
++            input = -1;
++            [output setLength:0];
++            for (NSString *ident in [posted allKeys]) [self forget:ident];
++            if (awaited) dispatch_semaphore_signal(answered);
++        }
++    }
++
++    /* Sends one message. Called with self locked. */
++    - (void) send:(NSDictionary*)message
++    {
++        NSMutableData *line = [[[NSJSONSerialization dataWithJSONObject:message options:0 error:NULL] mutableCopy] autorelease];
++        const char *bytes;
++        size_t done = 0;
++        ssize_t n;
++
++        if (!line || input < 0) return;
++        [line appendBytes:"\n" length:1];
++        bytes = line.bytes;
++        while (done < line.length && (n = write(input, bytes + done, line.length - done)) > 0) done += n;
++    }
++
++    /* The record of a posted notification; the queue it was posted from is retained. */
++    - (void) forget:(NSString*)ident
++    {
++        NSArray *record = posted[ident];
++        if (!record) return;
++        [(WineEventQueue*)[record[0] pointerValue] release];
++        [posted removeObjectForKey:ident];
++    }
++
++    - (void) received:(NSData*)data
++    {
++        @synchronized(self)
++        {
++            NSRange newline;
++
++            [output appendData:data];
++            while ((newline = [output rangeOfData:[NSData dataWithBytes:"\n" length:1]
++                                          options:0 range:NSMakeRange(0, output.length)]).location != NSNotFound)
++            {
++                NSData *line = [output subdataWithRange:NSMakeRange(0, newline.location)];
++                NSDictionary *message = [NSJSONSerialization JSONObjectWithData:line options:0 error:NULL];
++                [output replaceBytesInRange:NSMakeRange(0, newline.location + 1) withBytes:NULL length:0];
++                if ([message isKindOfClass:[NSDictionary class]]) [self handle:message];
++            }
++        }
++    }
++
++    /* A message from the notifier. Called with self locked. */
++    - (void) handle:(NSDictionary*)message
++    {
++        NSString *ident;
++        NSArray *record;
++        macdrv_event *event;
++        BOOL clicked;
++
++        TRACE("notifier: %s\n", [[message description] UTF8String]);
++        if ((ident = message[@"posted"]))
++        {
++            if ([ident isEqual:awaited])
++            {
++                [answer release];
++                answer = [message retain];
++                dispatch_semaphore_signal(answered);
++            }
++            return;
++        }
++
++        clicked = (ident = message[@"clicked"]) != nil;
++        if (!clicked && !(ident = message[@"dismissed"])) return;
++        if (!(record = posted[ident])) return;
++        event = macdrv_create_event(REQUEST_EVENT, nil);
++        event->request_event.hwnd = (void*)[record[1] unsignedLongValue];
++        event->request_event.msg = [record[2] unsignedIntValue];
++        event->request_event.event = clicked ? MACDRV_EVENT_NOTIFY_CLICKED : MACDRV_EVENT_NOTIFY_DISMISSED;
++        event->request_event.activate = clicked ? (void*)[record[3] unsignedLongValue] : NULL;
++        [(WineEventQueue*)[record[0] pointerValue] postEvent:event];
++        macdrv_release_event(event);
++        [self forget:ident];
++    }
++
++    + (NSString*) identifierFor:(void*)hwnd
++    {
++        return [NSString stringWithFormat:@"%d-%lx", getpid(), (unsigned long)hwnd];
++    }
++
++    - (int) post:(NSDictionary*)message queue:(WineEventQueue*)queue hwnd:(void*)hwnd msg:(unsigned int)msg
++           owner:(void*)owner
++    {
++        NSString *ident = [WineNotifier identifierFor:hwnd];
++        NSDictionary *reply;
++        int ret;
++
++        [requestLock lock];
++        @synchronized(self)
++        {
++            if (![self start])
++            {
++                [requestLock unlock];
++                return MACDRV_NOTIFY_NO_NOTIFIER;
++            }
++            [self forget:ident];
++            posted[ident] = @[[NSValue valueWithPointer:[queue retain]], @((unsigned long)hwnd), @(msg),
++                              @((unsigned long)owner)];
++            awaited = ident;
++            [answer release];
++            answer = nil;
++            while (!dispatch_semaphore_wait(answered, DISPATCH_TIME_NOW)) {}  /* a stale signal */
++            NSMutableDictionary *post = [[message mutableCopy] autorelease];
++            post[@"post"] = ident;
++            [self send:post];
++        }
++
++        dispatch_semaphore_wait(answered, dispatch_time(DISPATCH_TIME_NOW, reply_timeout * NSEC_PER_SEC));
++
++        @synchronized(self)
++        {
++            reply = [[answer retain] autorelease];
++            awaited = nil;
++            if ([reply[@"ok"] boolValue])
++                ret = MACDRV_NOTIFY_POSTED;
++            else
++            {
++                if (!reply) [self send:@{@"remove": ident}];  /* in case it comes late */
++                [self forget:ident];
++                ret = [reply[@"why"] isEqual:@"denied"] || [reply[@"why"] isEqual:@"asking"] ?
++                      MACDRV_NOTIFY_NOT_ALLOWED : MACDRV_NOTIFY_FAILED;
++            }
++        }
++        [requestLock unlock];
++        TRACE("%s: %s\n", [ident UTF8String], reply ? [[reply description] UTF8String] : "no answer");
++        return ret;
++    }
++
++    - (void) remove:(void*)hwnd
++    {
++        NSString *ident = [WineNotifier identifierFor:hwnd];
++
++        @synchronized(self)
++        {
++            if (!posted[ident]) return;
++            [self send:@{@"remove": ident}];
++            [self forget:ident];
++        }
++    }
++
++@end
++
++
++static WineNotifier *notifier(void)
++{
++    static WineNotifier *shared;
++    static dispatch_once_t once;
++    dispatch_once(&once, ^{ shared = [[WineNotifier alloc] init]; });
++    return shared;
++}
++
++
++/***********************************************************************
++ *              macdrv_post_notification
++ *
++ * Posts a Mac notification for hwnd, replacing the one posted for it before. Its click or close
++ * comes back as a REQUEST_EVENT on queue. Returns MACDRV_NOTIFY_POSTED or why not.
++ */
++int macdrv_post_notification(WineEventQueue *queue, void *hwnd, unsigned int msg, void *owner,
++                             CFStringRef title, CFStringRef text, bool sound)
++{
++    @autoreleasepool
++    {
++        NSDictionary *message = @{@"title": (NSString*)title, @"text": (NSString*)text, @"sound": @(sound)};
++        return [notifier() post:message queue:queue hwnd:hwnd msg:msg owner:owner];
++    }
++}
++
++
++/***********************************************************************
++ *              macdrv_remove_notification
++ */
++void macdrv_remove_notification(void *hwnd)
++{
++    @autoreleasepool
++    {
++        [notifier() remove:hwnd];
++    }
++}
+diff --git a/dlls/winemac.drv/dllmain.c b/dlls/winemac.drv/dllmain.c
+index 6a3aa17..b2abebd 100644
+--- a/dlls/winemac.drv/dllmain.c
++++ b/dlls/winemac.drv/dllmain.c
+@@ -421,6 +421,17 @@ static BOOL process_attach(void)
+     return TRUE;
+ }
+ 
++/***********************************************************************
++ *              __wine_macdrv_request   (MACDRV.@)
++ *
++ * Ferry: a request from one of Wine's Windows-side modules (include/wine/macdrv_request.h).
++ */
++NTSTATUS CDECL macdrv_request(UINT code, void *data, UINT size)
++{
++    struct request_params params = { .code = code, .size = size, .data = (UINT_PTR)data };
++    return MACDRV_CALL(request, &params);
++}
++
+ BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+ {
+     if (reason != DLL_PROCESS_ATTACH) return TRUE;
+diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
+index a2f3b8f..2b07e97 100644
+--- a/dlls/winemac.drv/event.c
++++ b/dlls/winemac.drv/event.c
+@@ -51,6 +51,7 @@ static const char *dbgstr_event(int type)
+         "QUERY_EVENT_NO_PREEMPT_WAIT",
+         "REASSERT_WINDOW_POSITION",
+         "RELEASE_CAPTURE",
++        "REQUEST_EVENT",
+         "STATUS_ITEM_MOUSE_BUTTON",
+         "STATUS_ITEM_MOUSE_MOVE",
+         "WINDOW_BROUGHT_FORWARD",
+@@ -107,6 +108,7 @@ static macdrv_event_mask get_event_mask(DWORD mask)
+         event_mask |= event_mask_for_type(APP_QUIT_REQUESTED);
+         event_mask |= event_mask_for_type(DISPLAYS_CHANGED);
+         event_mask |= event_mask_for_type(LOST_PASTEBOARD_OWNERSHIP);
++        event_mask |= event_mask_for_type(REQUEST_EVENT);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_BUTTON);
+         event_mask |= event_mask_for_type(STATUS_ITEM_MOUSE_MOVE);
+         event_mask |= event_mask_for_type(WINDOW_DID_UNMINIMIZE);
+@@ -297,6 +299,21 @@ static void macdrv_query_event(HWND hwnd, const macdrv_event *event)
+ }
+ 
+ 
++/***********************************************************************
++ *              macdrv_request_event
++ *
++ * Ferry: an event for the window a request named (include/wine/macdrv_request.h).
++ */
++static void macdrv_request_event(const macdrv_event *event)
++{
++    TRACE("hwnd %p msg 0x%04x event %u activate %p\n", event->request_event.hwnd, event->request_event.msg,
++          event->request_event.event, event->request_event.activate);
++    if (event->request_event.activate)
++        send_notify_message(event->request_event.activate, WM_MACDRV_ACTIVATE_APP, 0, 0);
++    NtUserPostMessage(event->request_event.hwnd, event->request_event.msg, event->request_event.event, 0);
++}
++
++
+ /***********************************************************************
+  *              macdrv_handle_event
+  */
+@@ -356,6 +373,9 @@ void macdrv_handle_event(const macdrv_event *event)
+     case RELEASE_CAPTURE:
+         macdrv_release_capture(hwnd, event);
+         break;
++    case REQUEST_EVENT:
++        macdrv_request_event(event);
++        break;
+     case STATUS_ITEM_MOUSE_BUTTON:
+         macdrv_status_item_mouse_button(event);
+         break;
+diff --git a/dlls/winemac.drv/macdrv.h b/dlls/winemac.drv/macdrv.h
+index a77e891..2f41da2 100644
+--- a/dlls/winemac.drv/macdrv.h
++++ b/dlls/winemac.drv/macdrv.h
+@@ -50,6 +50,7 @@
+ #include "wine/debug.h"
+ #include "wine/gdi_driver.h"
+ #include "wine/list.h"
++#include "wine/macdrv_request.h"
+ #include "wine/server.h"
+ #include "wine/opengl_driver.h"
+ #include "wine/vulkan.h"
+@@ -139,6 +140,7 @@ static inline RECT rect_from_cgrect(CGRect cgrect)
+     WM_MACDRV_CREATE_REMOTE_LAYER,
+     WM_MACDRV_RELEASE_REMOTE_LAYER,
+     WM_MACDRV_INACTIVE_WINDOW_COMMAND,
++    WM_MACDRV_ACTIVATE_APP,
+ };
+ 
+ struct macdrv_thread_data
+@@ -318,6 +320,8 @@ extern CGImageRef create_cgimage_from_icon_bitmaps(HDC hdc, HANDLE icon, HBITMAP
+ 
+ extern void macdrv_status_item_mouse_button(const macdrv_event *event);
+ extern void macdrv_status_item_mouse_move(const macdrv_event *event);
++extern NTSTATUS macdrv_notify(const struct macdrv_notify_request *req);
++extern NTSTATUS macdrv_notify_remove(const struct macdrv_notify_request *req);
+ 
+ extern void check_retina_status(void);
+ extern void init_user_driver(void);
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 188015e..bfb9f86 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -291,6 +291,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+     QUERY_EVENT_NO_PREEMPT_WAIT,
+     REASSERT_WINDOW_POSITION,
+     RELEASE_CAPTURE,
++    REQUEST_EVENT,
+     STATUS_ITEM_MOUSE_BUTTON,
+     STATUS_ITEM_MOUSE_MOVE,
+     WINDOW_BROUGHT_FORWARD,
+@@ -370,6 +371,12 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+         struct {
+             struct macdrv_query *query;
+         }                                           query_event;
++        struct {
++            void           *hwnd;
++            unsigned int    msg;
++            unsigned int    event;
++            void           *activate;
++        }                                           request_event;
+         struct {
+             WineStatusItem     *item;
+             int                 button;
+@@ -600,4 +607,18 @@ extern void macdrv_get_input_source_info(CFDataRef* uchr,CGEventSourceKeyboardTy
+ extern void macdrv_set_status_item_tooltip(WineStatusItem *item, CFStringRef cftip);
+ 
+ 
++/* notifications (Ferry Wine's notifier app) */
++enum {
++    MACDRV_NOTIFY_POSTED,
++    MACDRV_NOTIFY_NOT_ALLOWED,  /* turned off for Ferry Wine, or macOS's question isn't answered yet */
++    MACDRV_NOTIFY_NO_NOTIFIER,
++    MACDRV_NOTIFY_FAILED,
++};
++
++extern int macdrv_post_notification(WineEventQueue *queue, void *hwnd, unsigned int msg, void *owner,
++                                    CFStringRef title, CFStringRef text, bool sound);
++extern void macdrv_remove_notification(void *hwnd);
++extern void macdrv_activate_app(void);
++
++
+ #endif  /* __WINE_MACDRV_COCOA_H */
+diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
+index e6bebaa..c49e70f 100644
+--- a/dlls/winemac.drv/macdrv_main.c
++++ b/dlls/winemac.drv/macdrv_main.c
+@@ -666,10 +666,33 @@ static NTSTATUS macdrv_quit_result(void *arg)
+ }
+ 
+ 
++/* Ferry: a request from a Windows-side module (include/wine/macdrv_request.h) */
++static NTSTATUS macdrv_request(void *arg)
++{
++    struct request_params *params = arg;
++    void *data = param_ptr(params->data);
++
++    TRACE("code %u size %u\n", params->code, params->size);
++    switch (params->code)
++    {
++    case MACDRV_REQUEST_NOTIFY:
++        if (params->size != sizeof(struct macdrv_notify_request)) break;
++        return macdrv_notify(data);
++    case MACDRV_REQUEST_NOTIFY_REMOVE:
++        if (params->size != sizeof(struct macdrv_notify_request)) break;
++        return macdrv_notify_remove(data);
++    default:
++        return STATUS_NOT_IMPLEMENTED;
++    }
++    return STATUS_INVALID_PARAMETER;
++}
++
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     macdrv_init,
+     macdrv_quit_result,
++    macdrv_request,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+@@ -696,6 +719,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+ {
+     wow64_init,
+     macdrv_quit_result,
++    macdrv_request,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
+diff --git a/dlls/winemac.drv/systray.c b/dlls/winemac.drv/systray.c
+index e61ec24..e040929 100644
+--- a/dlls/winemac.drv/systray.c
++++ b/dlls/winemac.drv/systray.c
+@@ -365,3 +365,48 @@ void macdrv_status_item_mouse_move(const macdrv_event *event)
+         }
+     }
+ }
++
++
++/***********************************************************************
++ *              macdrv_notify
++ *
++ * Ferry: MACDRV_REQUEST_NOTIFY, a Mac notification (explorer's tray balloons).
++ */
++NTSTATUS macdrv_notify(const struct macdrv_notify_request *req)
++{
++    struct macdrv_thread_data *thread_data = macdrv_init_thread_data();
++    CFStringRef title, text;
++    UINT title_len = 0, text_len = 0;
++    int ret;
++
++    while (title_len < ARRAY_SIZE(req->title) && req->title[title_len]) title_len++;
++    while (text_len < ARRAY_SIZE(req->text) && req->text[text_len]) text_len++;
++    title = CFStringCreateWithCharacters(NULL, (const UniChar *)req->title, title_len);
++    text = CFStringCreateWithCharacters(NULL, (const UniChar *)req->text, text_len);
++    ret = macdrv_post_notification(thread_data->queue, UlongToHandle(req->hwnd), req->msg,
++                                   UlongToHandle(req->owner), title, text, req->sound != 0);
++    CFRelease(title);
++    CFRelease(text);
++    TRACE("hwnd %08x %s %s: %d\n", req->hwnd, debugstr_wn(req->title, title_len),
++          debugstr_wn(req->text, text_len), ret);
++
++    switch (ret)
++    {
++    case MACDRV_NOTIFY_POSTED: return STATUS_SUCCESS;
++    case MACDRV_NOTIFY_NOT_ALLOWED: return STATUS_ACCESS_DENIED;
++    case MACDRV_NOTIFY_NO_NOTIFIER: return STATUS_NOT_FOUND;
++    default: return STATUS_UNSUCCESSFUL;
++    }
++}
++
++
++/***********************************************************************
++ *              macdrv_notify_remove
++ *
++ * Ferry: MACDRV_REQUEST_NOTIFY_REMOVE.
++ */
++NTSTATUS macdrv_notify_remove(const struct macdrv_notify_request *req)
++{
++    macdrv_remove_notification(UlongToHandle(req->hwnd));
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/winemac.drv/unixlib.h b/dlls/winemac.drv/unixlib.h
+index dc22da0..10ca50f 100644
+--- a/dlls/winemac.drv/unixlib.h
++++ b/dlls/winemac.drv/unixlib.h
+@@ -23,6 +23,7 @@
+ {
+     unix_init,
+     unix_quit_result,
++    unix_request,
+     unix_funcs_count
+ };
+ 
+@@ -49,6 +50,14 @@
+     int result;
+ };
+ 
++/* macdrv_request params (include/wine/macdrv_request.h); the same layout in 32- and 64-bit code */
++struct request_params
++{
++    UINT code;
++    UINT size;
++    UINT64 data;
++};
++
+ /* macdrv_app_icon result */
+ struct app_icon_entry
+ {
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 16d3ce9..c53f1fe 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1661,6 +1661,9 @@ LRESULT macdrv_WindowMessage(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+     case WM_MACDRV_INACTIVE_WINDOW_COMMAND:
+         perform_inactive_window_command(hwnd, wp, lp);
+         return 0;
++    case WM_MACDRV_ACTIVATE_APP:  /* Ferry: one of our Mac notifications was clicked */
++        macdrv_activate_app();
++        return 0;
+     case WM_MACDRV_CREATE_REMOTE_LAYER:
+         if ((data = get_win_data(hwnd)))
+         {
+diff --git a/dlls/winemac.drv/winemac.drv.spec b/dlls/winemac.drv/winemac.drv.spec
+new file mode 100644
+index 0000000..91739cd
+--- /dev/null
++++ b/dlls/winemac.drv/winemac.drv.spec
+@@ -0,0 +1,2 @@
++# Ferry: requests from Wine's Windows-side modules (include/wine/macdrv_request.h)
++@ cdecl -private __wine_macdrv_request(long ptr long) macdrv_request
+diff --git a/include/Makefile.in b/include/Makefile.in
+index a10b3f4..f0e3653 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -1136,6 +1136,7 @@ SOURCES = \
+ 	wine/itss.idl \
+ 	wine/list.h \
+ 	wine/lsass.idl \
++	wine/macdrv_request.h \
+ 	wine/mfinternal.idl \
+ 	wine/mmsystem16.h \
+ 	wine/mscvpdb.h \
+diff --git a/include/wine/macdrv_request.h b/include/wine/macdrv_request.h
+new file mode 100644
+index 0000000..19d5fbb
+--- /dev/null
++++ b/include/wine/macdrv_request.h
+@@ -0,0 +1,66 @@
++/*
++ * Requests to the Mac driver from Wine's Windows-side modules
++ *
++ * Copyright 2026 Rhyvo
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_MACDRV_REQUEST_H
++#define __WINE_MACDRV_REQUEST_H
++
++/* How a Windows-side module (explorer, comdlg32...) asks the Mac driver for something Cocoa does:
++ *
++ *   NTSTATUS (CDECL *request)( UINT code, void *data, UINT size ) =
++ *       (void *)GetProcAddress( GetModuleHandleW( L"winemac.drv" ), "__wine_macdrv_request" );
++ *
++ * Only GetModuleHandle: winemac.drv is loaded only when it is the display driver, so a NULL
++ * request means "not on a Mac". A request is synchronous: it returns when the driver is done, with
++ * STATUS_SUCCESS or why not, and the driver fills in the reply fields of data. data is the
++ * request's struct below, size its size; every struct has the same layout in 32- and 64-bit code
++ * (no pointers, handles as UINT32), so 32-bit programs use it unchanged.
++ *
++ * Later events (a click...) are posted to the window the request names:
++ * PostMessage( hwnd, msg, MACDRV_EVENT_*, 0 ), on that window's thread's message queue. */
++
++enum macdrv_request_code
++{
++    MACDRV_REQUEST_NOTIFY,          /* struct macdrv_notify_request */
++    MACDRV_REQUEST_NOTIFY_REMOVE,   /* struct macdrv_notify_request (hwnd only) */
++};
++
++enum macdrv_request_event
++{
++    MACDRV_EVENT_NOTIFY_CLICKED,    /* the notification was clicked; its owner's app came forward */
++    MACDRV_EVENT_NOTIFY_DISMISSED,  /* it was closed */
++};
++
++/* MACDRV_REQUEST_NOTIFY: posts a Mac notification (through Ferry Wine's notifier app).
++ * STATUS_SUCCESS when it was posted; otherwise the caller shows its own: STATUS_ACCESS_DENIED
++ * (notifications are turned off for Ferry Wine, or the user hasn't answered macOS's question yet;
++ * the first request asks), STATUS_NOT_FOUND (no notifier app), STATUS_UNSUCCESSFUL (no reply).
++ * A notification replaces the one posted earlier for the same hwnd; MACDRV_REQUEST_NOTIFY_REMOVE
++ * takes it away. */
++struct macdrv_notify_request
++{
++    UINT32 hwnd;        /* gets the events, and identifies the notification */
++    UINT32 msg;         /* the events' message */
++    UINT32 owner;       /* the program's window: its app comes forward when the notification is clicked */
++    UINT32 sound;       /* play the notification sound */
++    WCHAR  title[64];
++    WCHAR  text[256];
++};
++
++#endif /* __WINE_MACDRV_REQUEST_H */
+diff --git a/programs/explorer/systray.c b/programs/explorer/systray.c
+index d662f21..ee387c5 100644
+--- a/programs/explorer/systray.c
++++ b/programs/explorer/systray.c
+@@ -27,6 +27,7 @@
+ 
+ #include <wine/debug.h>
+ #include <wine/list.h>
++#include <wine/macdrv_request.h>
+ 
+ #include "explorer_private.h"
+ #include "resource.h"
+@@ -67,6 +68,9 @@ struct notify_data  /* platform-independent format for NOTIFYICONDATA */
+     BYTE icon_data[];
+ };
+ 
++/* Ferry: shell32 adds this to uFlags with NIF_INFO when the program has FERRY_MAC_NOTIFICATIONS=on */
++#define NIF_WINE_MAC_NOTIFICATION 0x80000000
++
+ #define ICON_DISPLAY_HIDDEN -1
+ #define ICON_DISPLAY_DOCKED -2
+ 
+@@ -90,6 +94,10 @@ struct icon
+     UINT           info_timeout;    /* timeout for info balloon */
+     HICON          info_icon;       /* info balloon icon */
+     UINT           version;         /* notify icon api version */
++    BOOL           driver;          /* the display driver shows the icon (the Mac menu bar); this
++                                       hidden record is kept for its balloons */
++    BOOL           mac_notification; /* its balloon may be a Mac notification */
++    BOOL           mac_posted;      /* a Mac notification of it is on screen */
+ };
+ 
+ static struct list icon_list = LIST_INIT( icon_list );
+@@ -134,6 +142,12 @@ static POINT balloon_pos;
+ 
+ #define WM_POPUPSYSTEMMENU  0x0313
+ 
++/* Ferry: a Mac notification's events, posted to its icon's window by the Mac driver (wparam: a
++   MACDRV_EVENT_NOTIFY_*) or by us (wparam: MAC_NOTIFICATION_POSTED or MAC_NOTIFICATION_REMOVED) */
++#define WM_MAC_NOTIFICATION      (WM_USER + 2)
++#define MAC_NOTIFICATION_POSTED  0x100
++#define MAC_NOTIFICATION_REMOVED 0x101
++
+ static LRESULT WINAPI shell_traywnd_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam );
+ static LRESULT WINAPI tray_icon_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam );
+ 
+@@ -271,8 +285,11 @@ static void balloon_create_timer( struct icon *icon )
+ 
+ static BOOL show_balloon( struct icon *icon )
+ {
+-    if (!enable_taskbar && !show_systray) return FALSE;  /* systray has been hidden */
+-    if (icon->display == ICON_DISPLAY_HIDDEN) return FALSE;  /* not displayed */
++    if (!icon->driver)  /* a driver's icon isn't in our tray, but its balloon shows */
++    {
++        if (!enable_taskbar && !show_systray) return FALSE;  /* systray has been hidden */
++        if (icon->display == ICON_DISPLAY_HIDDEN) return FALSE;  /* not displayed */
++    }
+     if (!icon->info_text[0]) return FALSE;  /* no balloon */
+     balloon_icon = icon;
+     SetTimer( icon->window, BALLOON_CREATE_TIMER, BALLOON_CREATE_TIMEOUT, NULL );
+@@ -313,6 +330,60 @@ static void update_balloon( struct icon *icon )
+     }
+ }
+ 
++/* Ferry: the Mac driver's request call (include/wine/macdrv_request.h), NULL when it isn't loaded */
++static NTSTATUS (CDECL *macdrv_request(void))( UINT code, void *data, UINT size )
++{
++    static NTSTATUS (CDECL *request)( UINT code, void *data, UINT size );
++    static BOOL done;
++    HMODULE module;
++
++    if (!done && (module = GetModuleHandleW( L"winemac.drv" )))
++        request = (void *)GetProcAddress( module, "__wine_macdrv_request" );
++    done = TRUE;
++    return request;
++}
++
++/* Ferry: shows the balloon of a driver's icon as a Mac notification, when its program asked for
++   them; the driver says at once whether it posted it. If not (notifications turned off for Ferry
++   Wine, macOS's question not answered yet, no notifier app), Wine's balloon shows instead. */
++static BOOL show_mac_notification( struct icon *icon )
++{
++    struct macdrv_notify_request req = {0};
++    NTSTATUS status;
++
++    if (!icon->driver || !icon->mac_notification || !icon->info_text[0] || !macdrv_request()) return FALSE;
++    req.hwnd = HandleToUlong( icon->window );
++    req.msg = WM_MAC_NOTIFICATION;
++    req.owner = HandleToUlong( icon->owner );
++    req.sound = !(icon->info_flags & NIIF_NOSOUND);
++    lstrcpynW( req.title, icon->info_title, ARRAY_SIZE( req.title ));
++    lstrcpynW( req.text, icon->info_text, ARRAY_SIZE( req.text ));
++    if ((status = macdrv_request()( MACDRV_REQUEST_NOTIFY, &req, sizeof(req) )))
++    {
++        WARN( "balloon of icon %u not posted as a Mac notification (%#lx); showing Wine's\n", icon->id, status );
++        return FALSE;
++    }
++    icon->info_text[0] = 0;  /* shown */
++    if (balloon_icon == icon)  /* Wine's balloon of its previous one */
++    {
++        hide_balloon( icon );
++        show_next_balloon();
++    }
++    icon->mac_posted = TRUE;
++    PostMessageW( icon->window, WM_MAC_NOTIFICATION, MAC_NOTIFICATION_POSTED, 0 );
++    return TRUE;
++}
++
++/* Ferry: takes the icon's Mac notification away */
++static void remove_mac_notification( struct icon *icon )
++{
++    struct macdrv_notify_request req = { .hwnd = HandleToUlong( icon->window ) };
++
++    if (!icon->mac_posted) return;
++    icon->mac_posted = FALSE;
++    macdrv_request()( MACDRV_REQUEST_NOTIFY_REMOVE, &req, sizeof(req) );
++}
++
+ static void balloon_timer( struct icon *icon )
+ {
+     icon->info_text[0] = 0;  /* clear text now that balloon has been shown */
+@@ -582,6 +653,22 @@ static LRESULT WINAPI tray_icon_wndproc( HWND hwnd, UINT msg, WPARAM wparam, LPA
+         case BALLOON_SHOW_TIMER: balloon_timer( icon ); break;
+         }
+         return 0;
++
++    case WM_MAC_NOTIFICATION:
++        switch (wparam)
++        {
++        case MAC_NOTIFICATION_POSTED: notify_owner( icon, NIN_BALLOONSHOW, 0 ); break;
++        case MAC_NOTIFICATION_REMOVED: notify_owner( icon, NIN_BALLOONHIDE, 0 ); break;
++        case MACDRV_EVENT_NOTIFY_CLICKED:  /* the driver brought the program forward */
++            icon->mac_posted = FALSE;
++            notify_owner( icon, NIN_BALLOONUSERCLICK, 0 );
++            break;
++        case MACDRV_EVENT_NOTIFY_DISMISSED:
++            icon->mac_posted = FALSE;
++            notify_owner( icon, NIN_BALLOONTIMEOUT, 0 );
++            break;
++        }
++        return 0;
+     }
+ 
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+@@ -636,7 +723,7 @@ static void show_icon(struct icon *icon)
+ {
+     TRACE( "id=0x%x, hwnd=%p\n", icon->id, icon->owner );
+ 
+-    if (no_tray_items) return;
++    if (no_tray_items || icon->driver) return;
+ 
+     if (icon->display != ICON_DISPLAY_HIDDEN) return;  /* already displayed */
+ 
+@@ -735,17 +822,24 @@ static BOOL modify_icon( struct icon *icon, NOTIFYICONDATAW *nid )
+         if (icon->info_icon) DestroyIcon( icon->info_icon );
+         icon->info_icon = CopyIcon( nid->hBalloonIcon );
+ 
+-        update_balloon( icon );
++        icon->mac_notification = (nid->uFlags & NIF_WINE_MAC_NOTIFICATION) != 0;
++        if (icon->mac_posted && !icon->info_text[0])  /* the program takes its balloon away */
++        {
++            remove_mac_notification( icon );
++            PostMessageW( icon->window, WM_MAC_NOTIFICATION, MAC_NOTIFICATION_REMOVED, 0 );
++        }
++        if (!show_mac_notification( icon )) update_balloon( icon );
+     }
+     if (icon->state & NIS_HIDDEN) hide_icon( icon );
+     else show_icon( icon );
+     return TRUE;
+ }
+ 
+-/* Adds a new icon record to the list */
+-static BOOL add_icon(NOTIFYICONDATAW *nid)
++/* Adds a new icon record to the list; driver: for a driver's icon, kept for its balloons */
++static BOOL add_icon(NOTIFYICONDATAW *nid, BOOL driver)
+ {
+     struct icon  *icon;
++    RECT work = {0};
+ 
+     TRACE( "id=0x%x, hwnd=%p\n", nid->uID, nid->hWnd );
+ 
+@@ -765,9 +859,13 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
+     icon->id     = nid->uID;
+     icon->owner  = nid->hWnd;
+     icon->display = ICON_DISPLAY_HIDDEN;
++    icon->driver = driver;
+ 
++    /* a driver's icon window stays hidden, at the top right where the Mac menu bar's icons are:
++       Wine's balloon points at it */
++    if (driver) SystemParametersInfoW( SPI_GETWORKAREA, 0, &work, 0 );
+     CreateWindowExW( 0, tray_icon_class.lpszClassName, NULL, WS_CLIPSIBLINGS | WS_POPUP,
+-                     0, 0, icon_cx, icon_cy, 0, NULL, NULL, icon );
++                     driver ? work.right - icon_cx : 0, work.top, icon_cx, icon_cy, 0, NULL, NULL, icon );
+     if (!icon->window) ERR( "Failed to create systray icon window\n" );
+ 
+     list_add_tail(&icon_list, &icon->entry);
+@@ -779,6 +877,16 @@ static BOOL add_icon(NOTIFYICONDATAW *nid)
+ static BOOL delete_icon( struct icon *icon )
+ {
+     hide_icon( icon );
++    if (icon->driver)  /* never displayed, so hide_icon left its balloon */
++    {
++        remove_mac_notification( icon );
++        if (balloon_icon == icon)
++        {
++            icon->info_text[0] = 0;
++            hide_balloon( icon );
++            show_next_balloon();
++        }
++    }
+     list_remove( &icon->entry );
+     DestroyWindow( icon->tooltip );
+     DestroyWindow( icon->window );
+@@ -843,6 +951,18 @@ static void sync_taskbar_buttons(void)
+     }
+ }
+ 
++/* Ferry: the display driver took this message for its icon; keep our hidden record of it */
++static void update_driver_icon( struct icon *icon, DWORD msg, NOTIFYICONDATAW *nid )
++{
++    switch (msg)
++    {
++    case NIM_ADD: add_icon( nid, TRUE ); break;
++    case NIM_MODIFY: if (icon) modify_icon( icon, nid ); break;
++    case NIM_DELETE: if (icon) delete_icon( icon ); break;
++    case NIM_SETVERSION: if (icon) icon->version = nid->uVersion; break;
++    }
++}
++
+ static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
+ {
+     struct icon *icon = NULL;
+@@ -909,18 +1029,21 @@ static BOOL handle_incoming(HWND hwndSource, COPYDATASTRUCT *cds)
+                                       icon_data, icon_data + cbMaskBits);
+     }
+     /* try forwarding to the display driver first */
+-    if (cds->dwData == NIM_ADD || !(icon = get_icon( nid.hWnd, nid.uID )))
++    if (cds->dwData == NIM_ADD || !(icon = get_icon( nid.hWnd, nid.uID )) || icon->driver)
+     {
+         if ((ret = NtUserMessageCall( hwndSource, WINE_SYSTRAY_NOTIFY_ICON, cds->dwData, 0,
+                                       &nid, NtUserSystemTrayCall, FALSE )) != -1)
++        {
++            if (ret) update_driver_icon( icon, cds->dwData, &nid );
+             goto done;
++        }
+         ret = FALSE;
+     }
+ 
+     switch (cds->dwData)
+     {
+     case NIM_ADD:
+-        ret = add_icon(&nid);
++        ret = add_icon(&nid, FALSE);
+         break;
+     case NIM_DELETE:
+         if (icon) ret = delete_icon( icon );

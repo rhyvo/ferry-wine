@@ -24,7 +24,7 @@ Ferry's Wine Engine is [Wine Staging](https://gitlab.winehq.org/wine/wine-stagin
 - **64-bit and 32-bit Windows programs**, in Wine's WoW64 mode, with a 4 GB switch for 32-bit games that run out of memory.
 - **MSync:** waits and signals between a game's threads go through Mach semaphores and shared memory instead of a round trip to wineserver.
 - **Fixes from CodeWeavers' open-source Wine:** Rosetta 2, the 32↔64-bit switch, 32-bit OpenGL, every display mode, PlayStation rumble over Bluetooth, video colours, microphone permission, and the Steam, Epic, GOG, Battle.net and Rockstar launchers.
-- **Mac integration:** a Windows program's menus show in the Mac menu bar, with a Mac Edit menu when it has none.
+- **Mac integration:** a Windows program's menus show in the Mac menu bar, with a Mac Edit menu when it has none, and its tray notifications can show as Mac notifications.
 - **Graphics:** WineD3D for DirectX 11 and older, and Vulkan through the bundled MoltenVK, on Metal. In Ferry, DirectX 10 and 11 games can use DXVK too.
 - **Coming to Intel Macs with Ferry 1.6:** DirectX 12 and newer Vulkan games, through an optional download (vkd3d-proton and a more capable Vulkan driver) and a Vulkan driver picker in Ferry. It needs graphics that support it, likely the AMD Radeon models; not built yet.
 
@@ -84,6 +84,7 @@ Set these on the command that starts the program.
 | `WINENCPU=<n>` | Reports at most n processors, for old games that crash with many cores. |
 | `WINE_HEAP_ZERO_MEMORY=1` | Zeroes every heap allocation, for games that read memory they never set. |
 | `FERRY_STEAM_CEF=off` | Turns off the switches that make Steam's windows draw (`inprocess` tries another way). |
+| `FERRY_MAC_NOTIFICATIONS=on` | Shows the program's tray notifications as Mac notifications from "Ferry Wine" (macOS asks once); clicking one brings the program forward. Otherwise they show as Wine's balloons. |
 | `FERRY_LAUNCHER_CEF=off` | Turns off the same kind of switches for other launchers (the EA app and Battle.net); Steam keeps `FERRY_STEAM_CEF`. |
 
 In the registry, under `HKCU\Software\Wine\Mac Driver`: `WindowsMenusInMenuBar` = `n` keeps programs' menus out of the Mac menu bar, and `EditMenu` = `message` sends the Mac Edit menu's commands as messages instead of keys (any other value but `key` turns it off). Every patch and its switches are in [Ferry's patches](docs/patches.md).
