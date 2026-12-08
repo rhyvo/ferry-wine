@@ -125,7 +125,7 @@ index c0c61ee..581c5a0 100644
          }];
  
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 6e984a5..8288cc6 100644
+index 6e984a5..75375eb 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
 @@ -192,12 +192,45 @@ static void update_key_repeat(void)
@@ -240,21 +240,7 @@ index 6e984a5..8288cc6 100644
          }
      }
  
-@@ -2766,6 +2804,13 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
-             return [NSMenuItem separatorItem];
- 
-         title = mac_menu_title((NSString*)item->title, &key, &modifiers);
-+        /* An item of the menu bar itself has no NSMenu delegate to keep its key equivalent display
-+           only (menuHasKeyEquivalent:), so it gets none: the keys always reach the program. */
-+        if (!item->depth && !item->submenu)
-+        {
-+            key = @"";
-+            modifiers = 0;
-+        }
-         menuItem = [[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:key] autorelease];
-         menuItem.keyEquivalentModifierMask = modifiers;
-         menuItem.enabled = !(item->flags & MACDRV_MENU_ITEM_DISABLED);
-@@ -2784,6 +2829,7 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
+@@ -2784,6 +2822,7 @@ - (NSMenuItem*) menuItemForWindowsItem:(const struct macdrv_menu_item*)item
              menuItem.target = self;
              menuItem.action = @selector(chooseWindowsMenuItem:);
              menuItem.tag = item->id;
@@ -262,7 +248,7 @@ index 6e984a5..8288cc6 100644
          }
          return menuItem;
      }
-@@ -2814,10 +2860,16 @@ - (NSArray*) menuItemsForWindowsItems:(const struct macdrv_menu_item*)items coun
+@@ -2814,10 +2853,16 @@ - (NSArray*) menuItemsForWindowsItems:(const struct macdrv_menu_item*)items coun
          return topItems;
      }
  
@@ -279,7 +265,7 @@ index 6e984a5..8288cc6 100644
          [queue postEvent:event];
          macdrv_release_event(event);
      }
-@@ -2826,7 +2878,9 @@ - (void) chooseWindowsMenuItem:(NSMenuItem*)item
+@@ -2826,7 +2871,9 @@ - (void) chooseWindowsMenuItem:(NSMenuItem*)item
      /*
       * ---------- NSMenuDelegate methods ----------
       */
@@ -290,7 +276,7 @@ index 6e984a5..8288cc6 100644
      - (void) menuNeedsUpdate:(NSMenu*)menu
      {
          WineApplicationController* controller = [WineApplicationController sharedController];
-@@ -2843,6 +2897,7 @@ - (void) menuNeedsUpdate:(NSMenu*)menu
+@@ -2843,6 +2890,7 @@ - (void) menuNeedsUpdate:(NSMenu*)menu
          query->window = [self retain];
          query->menu_update.hmenu = [parent.representedObject pointerValue];
          query->menu_update.pos = parent.tag;
@@ -298,6 +284,26 @@ index 6e984a5..8288cc6 100644
          controller.updatingWindowsMenu = TRUE;
          if ([self.queue query:query timeout:1])
              menu.itemArray = [self menuItemsForWindowsItems:query->menu_update.items count:query->menu_update.count];
+@@ -3407,7 +3455,18 @@ void macdrv_set_cocoa_window_menu(WineWindow *window, const struct macdrv_menu_i
+     OnMainThread(^{
+         @autoreleasepool
+         {
+-            window.windowsMenuItems = count ? [window menuItemsForWindowsItems:items count:count] : nil;
++            NSArray* menuItems = count ? [window menuItemsForWindowsItems:items count:count] : nil;
++
++            /* A command item of the menu bar itself sits in the main menu, which has no delegate
++               to keep its key equivalent display only (menuHasKeyEquivalent:), so it gets none:
++               its keys (F-keys, Esc, Ctrl+letters...) always reach the program. */
++            for (NSMenuItem* item in menuItems)
++            {
++                if (item.hasSubmenu) continue;
++                item.keyEquivalent = @"";
++                item.keyEquivalentModifierMask = 0;
++            }
++            window.windowsMenuItems = menuItems;
+             [[WineApplicationController sharedController] updateWindowsMenus];
+         }
+     });
 diff --git a/dlls/winemac.drv/event.c b/dlls/winemac.drv/event.c
 index 2b07e97..0b38eb2 100644
 --- a/dlls/winemac.drv/event.c

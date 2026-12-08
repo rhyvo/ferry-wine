@@ -61,6 +61,11 @@ program_menus() { bar | sed 1,2d | paste -sd ' ' -; }
 has_menu() { bar | grep -qx "$1"; }
 no_program_menus() { ! bar | grep -qxE 'File|View|Help'; }
 logged() { [[ -f "$log" ]] && tr -d '\r' <"$log" | grep -qx "$1"; }
+# menu_loop_idle: every WM_ENTERMENULOOP logged so far has had its WM_EXITMENULOOP.
+menu_loop_idle() {
+    [[ -f "$log" ]] || return 0
+    [[ "$(tr -d '\r' <"$log" | grep -c '^WM_ENTERMENULOOP ')" == "$(tr -d '\r' <"$log" | grep -c '^WM_EXITMENULOOP ')" ]]
+}
 log_lines() { if [[ -f "$log" ]]; then wc -l <"$log" | tr -d ' '; else echo 0; fi; }
 # menu_loop_since <n>: the menu-loop messages logged after the log's first n lines, comma-separated.
 menu_loop_since() {
@@ -107,6 +112,8 @@ else fail "(d) View shows: $(tr '\t\n' ' |' <<<"$items")"; fi
 
 # (j) Opening File sends WM_ENTERMENULOOP and WM_INITMENU (the menu bar) before WM_INITMENUPOPUP,
 #     in Windows' order, and closing it WM_EXITMENULOOP; opening only the Apple menu sends none.
+#     The menus opened before may still be ending: wait for their exit first.
+wait_until 10 menu_loop_idle || true
 n0=$(log_lines)
 mb items "$pid" File >/dev/null 2>&1 || true
 wait_until 10 eval '[[ "$(menu_loop_since $n0)" == *WM_EXITMENULOOP* ]]' || true
@@ -126,14 +133,16 @@ fi
 
 # (k) Keys that map one-to-one get a label: "Find &Next\tF3" shows F3, "Find &Previous\tShift+F3"
 #     ⇧F3, "&Delete\tDel" ⌦ (forward delete) and "&Insert Mode\tIns" the Help key (Wine's Insert).
-#     A command item of the menu bar itself ("&Refresh\tF5") shows none, so F5 reaches the program.
+#     A command item of the menu bar itself ("&Refresh\tF5", not shown by macOS) has no key
+#     equivalent, so F5 reaches the program as a key, not as WM_COMMAND 701.
 next=$(shortcut_of Edit "Find Next") prev=$(shortcut_of Edit "Find Previous") del=$(shortcut_of Edit Delete)
 ins=$(shortcut_of Edit "Insert Mode")
 if [[ "$next" == F3 && "$prev" == ⇧F3 && "$del" == ⌦ && "$ins" == Help ]]; then
     pass "(k) Edit shows Find Next F3, Find Previous ⇧F3, Delete ⌦, Insert Mode Help"
 else fail "(k) Edit shows Find Next '$next', Find Previous '$prev', Delete '$del', Insert Mode '$ins' (expected F3, ⇧F3, ⌦, Help)"; fi
-if refresh=$(mb barshortcut "$pid" Refresh 2>&1) && [[ -z "$refresh" ]]; then pass "(k) the menu bar's own Refresh item has no key equivalent"
-else fail "(k) the menu bar's own Refresh item: '$refresh'"; fi
+mb key "$pid" 96 || true   # kVK_F5
+if wait_until 10 logged "WM_KEYDOWN F5" && ! logged 701; then pass "(k) F5 reached the program as a key, not as the menu bar's own Refresh item"
+else fail "(k) F5: $({ tail -n 3 "$log" 2>/dev/null || true; } | tr -d '\r' | paste -sd ',' -)"; fi
 
 # (l) menutest has a top-level Window menu: the bar shows one Window menu, the program's.
 n=$(window_menus) items=$({ mb items "$pid" Window 2>/dev/null || true; } | cut -f1 | paste -sd ' ' -)

@@ -14,7 +14,7 @@
 //                                           (a separator is a line with an empty title, disabled;
 //                                           the search field macOS adds to a Help menu is left out)
 //   menubar.swift press <pid> <menu> [<submenu>…] <item>   chooses that item
-//   menubar.swift barshortcut <pid> <title> the shortcut of that menu bar item (one with no menu)
+//   menubar.swift key <pid> <keycode>       sends that key (a Mac virtual key code) to the app
 import AppKit
 import ApplicationServices
 
@@ -127,13 +127,14 @@ case ("items", 3):
     // Cancelling the menu alone can close it while AppKit keeps tracking the menu bar (no
     // NSMenuDidEndTrackingNotification, so no WM_EXITMENULOOP); cancelling its title ends that too.
     _ = AXUIElementPerformAction(top, kAXCancelAction as CFString)
-case ("barshortcut", 3):
-    guard let top = menuBarItems(app(args[1])).first(where: { title($0) == args[2] }) else { fail("no menu \(args[2])") }
-    print(shortcut(top))
+case ("key", 3):
+    guard let p = pid_t(args[1]), let code = CGKeyCode(args[2]) else { fail("bad pid or key code") }
+    let source = CGEventSource(stateID: .hidSystemState)
+    for down in [true, false] { CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!.postToPid(p) }
 case ("press", 4...):
     let (_, items) = menuItems(app(args[1]), Array(args[2..<(args.count - 1)]))
     guard let item = items.first(where: { title($0) == args.last! }) else { fail("no item \(args.last!)") }
     exit(AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? 0 : 1)
 default:
-    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | barshortcut <pid> <title>")
+    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | key <pid> <keycode>")
 }
