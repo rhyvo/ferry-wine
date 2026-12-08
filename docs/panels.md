@@ -33,7 +33,7 @@ The program gets the Windows dialog (the Explorer-style one when Ferry's helper 
 
 | Reason in the log | When |
 |---|---|
-| `the program uses a hook (OFN_ENABLEHOOK)` | `GetOpenFileName`/`GetSaveFileName` with a hook procedure (Ferry's Explorer-style helper uses one, so its dialog is never a Mac panel). |
+| `the program uses a hook (OFN_ENABLEHOOK)` | `GetOpenFileName`/`GetSaveFileName` with a hook procedure. Not logged for the hook of Ferry's Explorer-style helper (`ferry-filedlg.dll`): it shows its dialog only after asking for the Mac panel first (below), which logged the real reason. |
 | `the program uses a dialog template (OFN_ENABLETEMPLATE)` | ...with a template of its own. |
 | `the program lets the user type a new name (OFN_CREATEPROMPT)`, `... (FOS_CREATEPROMPT)` | An Open dialog where the user may type the name of a file that doesn't exist yet: an Open panel picks existing files only. |
 | `multiple selection without OFN_EXPLORER` | The old Windows 3.1 dialog, whose multiple-selection result is a different format. |
@@ -59,6 +59,18 @@ The program gets the Windows dialog (the Explorer-style one when Ferry's helper 
 - `SHBrowseForFolder`: a New Folder button only with `BIF_NEWDIALOGSTYLE` and without `BIF_NONEWFOLDERBUTTON`, as in Windows.
 - An Open panel can't preselect a file by name, so a name in `lpstrFile`/`SetFileName` only sets the start folder there.
 - Names come back in the composed Unicode form (NFC) that Windows programs expect, whatever form the Mac folder holds them in.
+
+## Ferry's Explorer-style helper (patch 0026)
+
+Ferry registers a helper (`ferry-filedlg.dll`) as `IFileOpenDialog`/`IFileSaveDialog` in a program's Windows environment. It wraps comdlg32's item dialog and shows Wine's Explorer-style dialog instead of Wine's simpler item dialog. With Mac panels on, the order it wants is the Mac panel, then its Explorer-style dialog, then Wine's own. `Show` alone can't give that, since a fallback in `Show` opens Wine's dialog. So comdlg32 has a private export for it:
+
+```c
+HRESULT CDECL __wine_mac_item_panel(IUnknown *dialog, HWND owner);   /* GetProcAddress(GetModuleHandleW(L"comdlg32.dll"), ...) */
+```
+
+- `dialog` is comdlg32's own item dialog (`CLSID_FileOpenDialog`/`CLSID_FileSaveDialog` from its class factory); anything else gives `E_INVALIDARG`, and `E_UNEXPECTED` while its Wine dialog is open.
+- It does what `Show` does with `FERRY_MAC_PANELS=on`, and returns what `Show` would. When the Mac panel falls back, for any reason in the table above, including those found only once the panel tries to open (a captured display, another Mac panel open, not on the Mac driver, the panel not shown), it logs the line as usual and returns **`HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)` (0x80070032)** without showing any dialog. With `FERRY_MAC_PANELS` not `on`, it returns that at once and logs nothing.
+- It is a call, not a variable, so no other thread's dialog is affected. `Show` is unchanged.
 
 ## How it works
 

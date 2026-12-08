@@ -1,0 +1,112 @@
+Subject: comdlg32: __wine_mac_item_panel, the item dialog's Mac panel for Ferry's Explorer-style helper.
+
+On top of patch 0024 (Mac Open and Save panels).
+
+Ferry's Explorer-style file dialog helper (ferry-filedlg.dll in Ferry) wraps the item dialog
+(IFileOpenDialog/IFileSaveDialog) and shows Wine's Explorer-style dialog instead. With Mac panels
+on, the order it wants is: the Mac panel, then its Explorer-style dialog, then Wine's own item
+dialog. Show alone can't give that: when the Mac panel falls back, Show opens Wine's item dialog.
+
+__wine_mac_item_panel(dialog, owner), a private comdlg32 export, is Show for that helper: it shows
+the dialog as the Mac panel and returns what Show returns, and when the Mac panel falls back (for
+any reason in docs/panels.md's list, including the ones found only when the panel opens: a captured
+display, another Mac panel open, not on the Mac driver, the panel not shown) it returns
+HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) without showing Wine's dialog; the helper then shows its own.
+The fallback line is logged as always. A call, not a variable, so other threads' dialogs are never
+affected. E_INVALIDARG for an object that isn't comdlg32's item dialog, E_UNEXPECTED while its
+Wine dialog is open. Show itself is unchanged.
+
+The helper's own dialog is GetOpenFileName/GetSaveFileName with a hook: its hook (in a module
+named ferry-filedlg.dll) no longer logs "macpanel: fallback: the program uses a hook", since the
+real reason was logged just before.
+
+Tested by tests/panels.sh (the helper cases) with tests/programs/filedlgtest.c.
+---
+diff --git a/dlls/comdlg32/comdlg32.spec b/dlls/comdlg32/comdlg32.spec
+index 551994e..49b5e11 100644
+--- a/dlls/comdlg32/comdlg32.spec
++++ b/dlls/comdlg32/comdlg32.spec
+@@ -29,3 +29,5 @@
+ 
+ # Ferry: SHBrowseForFolder's Mac panel (FERRY_MAC_PANELS=on)
+ @ cdecl -private __wine_mac_folder_panel(ptr wstr str long ptr)
++# Ferry: the item dialog's Mac panel for Ferry's Explorer-style helper
++@ cdecl -private __wine_mac_item_panel(ptr long)
+diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
+index 518af3f..8d31665 100644
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -3207,6 +3207,40 @@ static const IFileDialog2Vtbl vt_IFileDialog2 = {
+     IFileDialog2_fnSetNavigationRoot
+ };
+ 
++/***********************************************************************
++ *      __wine_mac_item_panel   (COMDLG32.@)
++ *
++ * Ferry: Show for Ferry's Explorer-style file dialog helper (ferry-filedlg.dll), which wraps this
++ * item dialog and has a dialog of its own to show when the Mac panel can't be. Shows the dialog as
++ * the Mac panel (FERRY_MAC_PANELS=on) and returns what Show returns; when the Mac panel falls back
++ * (any reason in docs/panels.md's list, logged as always), returns HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED)
++ * without showing Wine's dialog. A direct call rather than a variable, so other threads' dialogs
++ * aren't affected.
++ */
++HRESULT CDECL __wine_mac_item_panel(IUnknown *dialog, HWND owner)
++{
++    FileDialogImpl *This;
++    IFileDialog2 *fd2;
++    HRESULT hr;
++
++    if (!dialog || FAILED(IUnknown_QueryInterface(dialog, &IID_IFileDialog2, (void **)&fd2)))
++        return E_INVALIDARG;
++    if (fd2->lpVtbl != &vt_IFileDialog2)
++    {
++        IFileDialog2_Release(fd2);
++        return E_INVALIDARG;
++    }
++    This = impl_from_IFileDialog2(fd2);
++    if (This->dlg_hwnd) hr = E_UNEXPECTED;
++    else
++    {
++        This->opendropdown_has_selection = FALSE;
++        if ((hr = mac_panel_show(This, owner)) == E_NOTIMPL) hr = HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
++    }
++    IFileDialog2_Release(fd2);
++    return hr;
++}
++
+ /**************************************************************************
+  * IFileOpenDialog
+  */
+diff --git a/dlls/comdlg32/macpanel.c b/dlls/comdlg32/macpanel.c
+index e8c249f..193806b 100644
+--- a/dlls/comdlg32/macpanel.c
++++ b/dlls/comdlg32/macpanel.c
+@@ -516,6 +516,19 @@ static BOOL write_file_name(FileOpenDlgInfos *info, struct macpanel *p, BOOL rea
+     return TRUE;
+ }
+ 
++/* Ferry's Explorer-style helper (ferry-filedlg.dll) hooks its own dialog, which it shows only after
++   __wine_mac_item_panel fell back and logged the real reason: no second, misleading line. */
++static BOOL hook_is_ferry_helper(LPOFNHOOKPROC hook)
++{
++    WCHAR path[MAX_PATH];
++    HMODULE module;
++
++    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                              (const WCHAR *)hook, &module) &&
++           GetModuleFileNameW(module, path, ARRAY_SIZE(path)) &&
++           !wcsicmp(PathFindFileNameW(path), L"ferry-filedlg.dll");
++}
++
+ /* GetFileDialog95: the Mac panel instead of the Explorer-style dialog. Returns the API's result,
+    or -1 to show the Windows dialog. */
+ int macpanel_get_file_name(FileOpenDlgInfos *info, BOOL save)
+@@ -531,7 +544,7 @@ int macpanel_get_file_name(FileOpenDlgInfos *info, BOOL save)
+     if (!macpanel_enabled()) return -1;
+     if (ofn->Flags & OFN_ENABLEHOOK)
+     {
+-        macpanel_fallback("the program uses a hook (OFN_ENABLEHOOK)");
++        if (!hook_is_ferry_helper(ofn->lpfnHook)) macpanel_fallback("the program uses a hook (OFN_ENABLEHOOK)");
+         return -1;
+     }
+     if (ofn->Flags & (OFN_ENABLETEMPLATE | OFN_ENABLETEMPLATEHANDLE))

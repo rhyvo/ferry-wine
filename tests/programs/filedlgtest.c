@@ -22,6 +22,13 @@
  *   hide-owner         GetOpenFileNameW; its window is hidden 6 seconds later, while it's open
  *   item-createprompt  IFileOpenDialog with FOS_CREATEPROMPT (the Mac panel must not be used)
  *   second             GetOpenFileNameW, and 5 seconds later, while it's open, another one
+ *   item-strict        item-open through comdlg32's __wine_mac_item_panel (patch 0026), as Ferry's
+ *                      Explorer-style helper shows it
+ *   item-strict-edit   customize-edit through __wine_mac_item_panel: it must return the fallback
+ *                      HRESULT, 0x80070032, and show no dialog
+ *   item-strict-second GetOpenFileNameW, and 5 seconds later, while it's open, item-strict (a late
+ *                      fallback: another Mac panel is open)
+ *   item-second        the same with item-open (IFileDialog::Show), e.g. through Ferry's helper
  *
  * Third argument (optional): the start folder (a Windows path).
  *
@@ -102,6 +109,8 @@ static BOOL CALLBACK find_dialog(HWND hwnd, LPARAM lparam)
     return TRUE;
 }
 
+static void item_dialog(const char *what);
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     switch (msg)
@@ -142,6 +151,11 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             ofn.Flags = OFN_EXPLORER | OFN_HIDEREADONLY;
             ret = GetOpenFileNameW(&ofn);
             log_line("second ret=%d", ret);
+        }
+        if (wparam == 5)  /* item-strict-second, item-second */
+        {
+            KillTimer(hwnd, 5);
+            item_dialog(!strcmp(mode, "item-second") ? "item-open" : "item-strict");
         }
         if (wparam == 2)  /* owner-closed */
         {
@@ -211,8 +225,19 @@ static void log_item(HRESULT hr, IFileDialog *dialog)
     if (SUCCEEDED(IFileDialog_GetFileTypeIndex(dialog, &type))) log_line("filter=%u", type);
 }
 
+/* Ferry's helper's way to show the item dialog (patch 0026) */
+static HRESULT strict_show(IFileDialog *dialog)
+{
+    HRESULT (CDECL *show)(IUnknown *, HWND) =
+        (void *)GetProcAddress(GetModuleHandleW(L"comdlg32.dll"), "__wine_mac_item_panel");
+
+    if (!show) { log_line("no __wine_mac_item_panel"); return E_NOTIMPL; }
+    return show((IUnknown *)dialog, main_hwnd);
+}
+
 static void item_dialog(const char *what)
 {
+    BOOL strict = !strncmp(what, "item-strict", 11), was_running = dialog_running;
     static const COMDLG_FILTERSPEC filters[] = {{L"Text (*.txt)", L"*.txt"}, {L"All (*.*)", L"*.*"}};
     IFileDialogCustomize *customize;
     IFileDialog *dialog;
@@ -239,7 +264,7 @@ static void item_dialog(const char *what)
     if (strcmp(what, "item-folder") &&
         SUCCEEDED(IFileDialog_QueryInterface(dialog, &IID_IFileDialogCustomize, (void **)&customize)))
     {
-        if (!strcmp(what, "customize-edit"))
+        if (!strcmp(what, "customize-edit") || !strcmp(what, "item-strict-edit"))
             IFileDialogCustomize_AddEditBox(customize, 100, L"Comment");
         else
             IFileDialogCustomize_AddCheckButton(customize, 100, L"Read only", FALSE);
@@ -247,8 +272,8 @@ static void item_dialog(const char *what)
     }
 
     dialog_running = TRUE;
-    hr = IFileDialog_Show(dialog, main_hwnd);
-    dialog_running = FALSE;
+    hr = strict ? strict_show(dialog) : IFileDialog_Show(dialog, main_hwnd);
+    dialog_running = was_running;
     log_item(hr, dialog);
     if (SUCCEEDED(hr) && strcmp(what, "item-folder") &&
         SUCCEEDED(IFileDialog_QueryInterface(dialog, &IID_IFileDialogCustomize, (void **)&customize)))
@@ -326,7 +351,7 @@ static void run(void)
 
     log_line("start %s", mode);
     if (!strcmp(mode, "item-open") || !strcmp(mode, "item-folder") || !strcmp(mode, "customize-edit") ||
-        !strcmp(mode, "item-createprompt"))
+        !strcmp(mode, "item-createprompt") || !strcmp(mode, "item-strict") || !strcmp(mode, "item-strict-edit"))
     {
         item_dialog(mode);
         return;
@@ -366,6 +391,8 @@ static void run(void)
         SetTimer(main_hwnd, 2, 6000, NULL);
     else if (!strcmp(mode, "second"))
         SetTimer(main_hwnd, 3, 5000, NULL);
+    else if (!strcmp(mode, "item-strict-second") || !strcmp(mode, "item-second"))
+        SetTimer(main_hwnd, 5, 5000, NULL);
     else if (!strcmp(mode, "open-no-owner") || !strcmp(mode, "fullscreen-no-owner"))
         ofn.hwndOwner = NULL;
     else if (!strcmp(mode, "createprompt"))

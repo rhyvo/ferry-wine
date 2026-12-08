@@ -19,7 +19,11 @@
 #     or without an owner: whatever shows is in front;
 #   - hook, customize-edit, createprompt, item-createprompt, fullscreen (display captured): the Windows
 #     dialog, in front, and the log line "macpanel: fallback: <reason>";
-#   - with FERRY_MAC_PANELS unset: the Windows dialog in every mode.
+#   - with FERRY_MAC_PANELS unset: the Windows dialog in every mode;
+#   - __wine_mac_item_panel (patch 0026, Show for Ferry's Explorer-style helper): item-strict shows the
+#     Mac panel and returns the choice; item-strict-edit (a static fallback) and item-strict-second (a
+#     late one: another Mac panel is open) return 0x80070032 with no dialog and the fallback line; unset,
+#     0x80070032 and nothing logged.
 #
 # Usage: tests/panels.sh <ferry-wine-*.tar.xz | unpacked folder> <filedlgtest.exe> <filedlgtest32.exe>
 #   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -municode -mwindows -o filedlgtest.exe tests/programs/filedlgtest.c -lcomdlg32 -lole32 -lshell32 -luuid
@@ -279,6 +283,35 @@ for bits in 64 32; do
         done_
     else done_ 40; fi
 
+    # patch 0026: __wine_mac_item_panel, Show for Ferry's Explorer-style helper. A fallback returns
+    # HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) instead of opening Wine's dialog.
+    no_windows_dialog() {
+        if logged_re '^WINDOWS_DIALOG'; then fail "$what: a Windows dialog showed"; else pass "$what: no Windows dialog"; fi
+    }
+    what="$exe item-strict"
+    if start "$exe" item-strict on && panel_up; then
+        pn checkbox "$pid" "Read only" on || true
+        pn goto "$pid" "$files/a.txt"; pn press "$pid" OK || true
+        done_
+        expect hr 0x00000000; expect path "$W\\a.txt"; expect check 1
+    else done_ 40; fi
+
+    what="$exe item-strict-edit"
+    if start "$exe" item-strict-edit on; then
+        done_
+        expect hr 0x80070032; no_windows_dialog
+        grep -qF "macpanel: fallback: unsupported customize control (edit box)" "$wine_log" && pass "$what: logged why" || fail "$what: no fallback line"
+    fi
+
+    what="$exe item-strict-second"
+    if start "$exe" item-strict-second on && panel_up; then
+        wait_until 15 logged_re '^hr=' || true
+        expect hr 0x80070032; no_windows_dialog
+        grep -qF "macpanel: fallback: another Mac panel is open" "$wine_log" && pass "$what: logged why" || fail "$what: no \"another Mac panel is open\" line"
+        pn press "$pid" Cancel || true
+        done_
+    else done_ 40; fi
+
     what="$exe hidden-owner"
     if start "$exe" hidden-owner on && panel_up; then
         [[ "$how" == *" window open-panel "* ]] && pass "$what: an owner never shown: a panel of its own" || fail "$what: not a panel of its own ($how)"
@@ -360,6 +393,12 @@ for bits in 64 32; do
         what="$exe $mode, unset"
         start "$exe" "$mode" && { windows_dialog; done_; }
     done
+    what="$exe item-strict, unset"
+    if start "$exe" item-strict; then
+        done_
+        expect hr 0x80070032; no_windows_dialog
+        if grep -q 'macpanel:' "$wine_log"; then fail "$what: Wine logged $(grep -m1 'macpanel:' "$wine_log")"; else pass "$what: nothing logged"; fi
+    fi
 done
 
 stop_prefix_processes "$prefix"
