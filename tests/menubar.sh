@@ -141,7 +141,7 @@ if [[ "$next" == F3 && "$prev" == ⇧F3 && "$del" == ⌦ && "$ins" == Help ]]; t
     pass "(k) Edit shows Find Next F3, Find Previous ⇧F3, Delete ⌦, Insert Mode Help"
 else fail "(k) Edit shows Find Next '$next', Find Previous '$prev', Delete '$del', Insert Mode '$ins' (expected F3, ⇧F3, ⌦, Help)"; fi
 mb key "$pid" 96 || true   # kVK_F5
-if wait_until 10 logged "WM_KEYDOWN F5" && ! logged 701; then pass "(k) F5 reached the program as a key, not as the menu bar's own Refresh item"
+if wait_until 10 logged "WM_KEYDOWN 116" && ! logged 701; then pass "(k) F5 reached the program as a key, not as the menu bar's own Refresh item"
 else fail "(k) F5: $({ tail -n 3 "$log" 2>/dev/null || true; } | tr -d '\r' | paste -sd ',' -)"; fi
 
 # (l) menutest has a top-level Window menu: the bar shows one Window menu, the program's.

@@ -130,7 +130,10 @@ case ("items", 3):
 case ("key", 3):
     guard let p = pid_t(args[1]), let code = CGKeyCode(args[2]) else { fail("bad pid or key code") }
     let source = CGEventSource(stateID: .hidSystemState)
-    for down in [true, false] { CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!.postToPid(p) }
+    for down in [true, false] {   // Wine drops a function key released at once: hold it a moment
+        CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!.postToPid(p)
+        usleep(50_000)
+    }
 case ("press", 4...):
     let (_, items) = menuItems(app(args[1]), Array(args[2..<(args.count - 1)]))
     guard let item = items.first(where: { title($0) == args.last! }) else { fail("no item \(args.last!)") }

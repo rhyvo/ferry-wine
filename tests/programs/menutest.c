@@ -8,7 +8,7 @@
  *   WM_MENUCOMMAND <pos> window|other     (other: lParam isn't the Window menu)
  *   WM_INITMENU bar|other                 (bar: wParam is the window's menu bar)
  *   WM_ENTERMENULOOP <wParam>, WM_EXITMENULOOP <wParam>, WM_INITMENUPOPUP <item position>
- *   WM_KEYDOWN F5                         (the F5 key reached the program)
+ *   WM_KEYDOWN <virtual key>              (a key reached the program; F5 is 116)
  *   - Opening View (WM_INITMENUPOPUP) flips the Status Bar check, so it shows unchecked.
  *   - New opens a modal message box: a window with no menu in front of this one.
  *   - Exit adds the menu Tools > Options (401) at runtime and calls DrawMenuBar.
@@ -63,7 +63,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
         log_line("WM_MENUCOMMAND %u %s", (unsigned int)wparam, (HMENU)lparam == window_menu ? "window" : "other");
         return 0;
     case WM_KEYDOWN:
-        if (wparam == VK_F5) log_line("WM_KEYDOWN F5");
+        log_line("WM_KEYDOWN %u", (unsigned int)wparam);
         break;
     case WM_INITMENUPOPUP:
         log_line("WM_INITMENUPOPUP %u", LOWORD(lparam));
