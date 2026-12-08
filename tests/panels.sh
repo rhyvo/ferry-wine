@@ -14,8 +14,11 @@
 #     which code page 1252 hasn't, as "?"; with the UTF-8 code page, from a manifest, all of it);
 #   - open-no-owner: a panel of its own; second: a dialog asked for while the Mac panel is open is
 #     the Windows one; owner-closed: the owner destroyed while the panel is open cancels it;
-#   - hook, customize-edit, fullscreen (display captured): the Windows dialog, in front, and the
-#     log line "macpanel: fallback: <reason>";
+#   - open-multi with files from two folders: refused (the result names one folder);
+#   - open-no-owner starts in the Mac's Downloads folder; fullscreen windows, captured or not, with
+#     or without an owner: whatever shows is in front;
+#   - hook, customize-edit, createprompt, item-createprompt, fullscreen (display captured): the Windows
+#     dialog, in front, and the log line "macpanel: fallback: <reason>";
 #   - with FERRY_MAC_PANELS unset: the Windows dialog in every mode.
 #
 # Usage: tests/panels.sh <ferry-wine-*.tar.xz | unpacked folder> <filedlgtest.exe> <filedlgtest32.exe>
@@ -87,16 +90,17 @@ done
 log="$prefix/drive_c/filedlg.log"
 wine_log="$prefix.filedlgtest.log"
 
-# start <exe> <mode> [on]: starts that mode (with FERRY_MAC_PANELS=on if asked) and sets pid to its
-# process once its window is up.
+# start <exe> <mode> [on [no-folder]]: starts that mode (with FERRY_MAC_PANELS=on if asked, else
+# unset; with no start folder if asked) and sets pid to its process once its window is up.
 pid=
 find_window() { pid=$(mb find "Ferry file dialog test" $(pids_of_prefix "$prefix")); }
 start() {
     rm -f "$log"
     : >"$wine_log"
     (
-        [[ "${3:-}" == on ]] && export FERRY_MAC_PANELS=on
-        WINE_TIMEOUT=300 run_wine "$prefix" "C:\\$1" "$2" 'C:\filedlg.log' "$W"
+        if [[ "${3:-}" == on ]]; then export FERRY_MAC_PANELS=on; else unset FERRY_MAC_PANELS; fi
+        if [[ "${4:-}" == no-folder ]]; then WINE_TIMEOUT=300 run_wine "$prefix" "C:\\$1" "$2" 'C:\filedlg.log'
+        else WINE_TIMEOUT=300 run_wine "$prefix" "C:\\$1" "$2" 'C:\filedlg.log' "$W"; fi
     ) >>"$wine_log" 2>&1 &
     wait_until 120 find_window || { fail "$1 $2: its window didn't appear"; return 1; }
     find_window
@@ -173,6 +177,20 @@ for bits in 64 32; do
         expect ret 1; expect file "$W\\multi|a.txt|b.txt|"; expect offset $(( ${#W} + 7 ))
     else done_ 40; fi
 
+    # files in two folders (list view, a folder opened under its parent): GetOpenFileName's result
+    # names one folder, so the panel refuses and stays open
+    what="$exe open-multi, two folders"
+    if start "$exe" open-multi on && panel_up; then
+        pn goto "$pid" "$files"; pn view "$pid" list; pn expand "$pid" multi || true
+        pn select "$pid" a.txt b.txt || true; pn press "$pid" OK || true
+        if wait_until 5 pn alert "$pid"; then pass "$what: refused: $(pn alert "$pid" | head -n 1)"
+        else fail "$what: no refusal"; fi
+        if has_panel; then pass "$what: the panel stayed open"; else fail "$what: the panel closed"; fi
+        pn dismiss "$pid" || true; pn view "$pid" icons; pn press "$pid" Cancel || true
+        done_
+        expect ret 0
+    else done_ 40; fi
+
     what="$exe save-defext"
     rm -f "$files/notes.txt"
     if start "$exe" save-defext on && panel_up; then
@@ -231,8 +249,10 @@ for bits in 64 32; do
     else done_ 40; fi
 
     what="$exe open-no-owner"
-    if start "$exe" open-no-owner on && panel_up; then
+    if start "$exe" open-no-owner on no-folder && panel_up; then
         [[ "$how" == *" window open-panel "* ]] && pass "$what: a panel of its own" || fail "$what: not a panel of its own ($how)"
+        where=$(pn where "$pid" || true)
+        [[ "$where" == Downloads ]] && pass "$what: no start folder given: the Mac's Downloads folder" || fail "$what: starts in \"$where\", not Downloads"
         pn press "$pid" Cancel || true
         done_
         expect ret 0; expect err 0x0000
@@ -258,6 +278,8 @@ for bits in 64 32; do
 
     what="$exe hook"; start "$exe" hook on && { windows_dialog "the program uses a hook (OFN_ENABLEHOOK)"; done_; }
     what="$exe customize-edit"; start "$exe" customize-edit on && { windows_dialog "unsupported customize control (edit box)"; done_; }
+    what="$exe createprompt"; start "$exe" createprompt on && { windows_dialog "the program lets the user type a new name (OFN_CREATEPROMPT)"; done_; }
+    what="$exe item-createprompt"; start "$exe" item-createprompt on && { windows_dialog "the program lets the user type a new name (FOS_CREATEPROMPT)"; done_; }
 
     # A fullscreen window the display isn't captured for (Wine's default): the panel is a sheet on
     # it, in front of it.
@@ -268,6 +290,23 @@ for bits in 64 32; do
         read -r flevel _ _ fwidth _ <<<"$(grep -E " 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
         if [[ -n "$flevel" && "$width" != "$fwidth" ]] && (( level >= flevel )); then pass "$what: the panel is in front of the fullscreen window"
         else fail "$what: the panel isn't in front of the fullscreen window ($(tr '\n' '/' <<<"$wins"))"; fi
+        pn press "$pid" Cancel || true
+        done_
+    else done_ 40; fi
+
+    # The same without an owner: a panel of its own, which must stay above the topmost fullscreen
+    # window, also once Wine raises that window's level (when the program is active).
+    what="$exe fullscreen-no-owner, display not captured"
+    if start "$exe" fullscreen-no-owner on && panel_up; then
+        [[ "$how" == *" window open-panel "* ]] && pass "$what: a panel of its own" || fail "$what: not a panel of its own ($how)"
+        for when in shown "the program brought forward"; do
+            [[ "$when" == shown ]] || { mb front "$pid" || true; sleep 2; }
+            wins=$(pn windows "$pid")
+            read -r level _ _ width _ <<<"$(head -n 1 <<<"$wins")"
+            read -r flevel _ _ fwidth _ <<<"$(grep -E " 0 0 [0-9]+ [0-9]+$" <<<"$wins" | head -n 1)"
+            if [[ -n "$flevel" && "$width" != "$fwidth" ]] && (( level > flevel )); then pass "$what, $when: the panel is in front of the fullscreen window"
+            else fail "$what, $when: the panel isn't in front of the fullscreen window ($(tr '\n' '/' <<<"$wins"))"; fi
+        done
         pn press "$pid" Cancel || true
         done_
     else done_ 40; fi
@@ -287,7 +326,7 @@ for bits in 64 32; do
     WINE_TIMEOUT=60 run_wine "$prefix" reg delete 'HKCU\Software\Wine\Mac Driver' /v CaptureDisplaysForFullscreen /f >/dev/null 2>&1
 
     # FERRY_MAC_PANELS unset: the Windows dialog everywhere, and nothing logged.
-    for mode in open-filters open-multi save-defext open-small-buffer item-open item-folder browse-folder ansi hook customize-edit; do
+    for mode in open-filters open-multi save-defext open-small-buffer item-open item-folder browse-folder ansi hook customize-edit createprompt; do
         what="$exe $mode, unset"
         start "$exe" "$mode" && { windows_dialog; done_; }
     done

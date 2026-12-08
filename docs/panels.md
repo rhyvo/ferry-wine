@@ -35,6 +35,7 @@ The program gets the Windows dialog (the Explorer-style one when Ferry's helper 
 |---|---|
 | `the program uses a hook (OFN_ENABLEHOOK)` | `GetOpenFileName`/`GetSaveFileName` with a hook procedure (Ferry's Explorer-style helper uses one, so its dialog is never a Mac panel). |
 | `the program uses a dialog template (OFN_ENABLETEMPLATE)` | ...with a template of its own. |
+| `the program lets the user type a new name (OFN_CREATEPROMPT)`, `... (FOS_CREATEPROMPT)` | An Open dialog where the user may type the name of a file that doesn't exist yet: an Open panel picks existing files only. |
 | `multiple selection without OFN_EXPLORER` | The old Windows 3.1 dialog, whose multiple-selection result is a different format. |
 | `unsupported customize control (<kind>)` | `IFileDialogCustomize` with an edit box, push button, menu, separator, visual group or open drop-down. |
 | `too many customize controls` | More than 16 shown. |
@@ -50,7 +51,12 @@ The program gets the Windows dialog (the Explorer-style one when Ferry's helper 
 
 - The owner window is closed or destroyed while the panel is open: the panel is cancelled, and the program gets "cancelled" (`FALSE` with `CommDlgExtendedError()` 0, `HRESULT_FROM_WIN32(ERROR_CANCELLED)`, `NULL`).
 - `WM_QUIT` while the panel is open: the panel is cancelled and `WM_QUIT` is posted again for the program's own loop, as Windows' dialogs do.
-- An Open panel picks existing files only, so `OFN_FILEMUSTEXIST`/`OFN_PATHMUSTEXIST` always hold; a program whose Open dialog is meant for typing a new name (`OFN_CREATEPROMPT`) still gets an existing file.
+- An Open panel picks existing files only, so `OFN_FILEMUSTEXIST`/`OFN_PATHMUSTEXIST` always hold (a program that asks for new names gets the Windows dialog, above).
+- `GetOpenFileName` with multiple selection: its result is one folder and the names in it, while the panel can pick files in several folders (list view, Recents, search). Then the panel says "Choose files from one folder." and stays open. The item dialog returns full paths, so it takes files from anywhere.
+- A panel of its own stays above the program's windows, also a topmost fullscreen window whose level Wine raises after the panel showed (it follows each change of the program's window levels).
+- The owner window is hidden while its sheet is open: the panel is cancelled (a sheet goes away with its window, and nobody could close it).
+- The Save panel always asks before replacing a file, even when the program didn't ask for that (`OFN_OVERWRITEPROMPT`/`FOS_OVERWRITEPROMPT` unset): `NSSavePanel` can't skip it.
+- `SHBrowseForFolder`: a New Folder button only with `BIF_NEWDIALOGSTYLE` and without `BIF_NONEWFOLDERBUTTON`, as in Windows.
 - An Open panel can't preselect a file by name, so a name in `lpstrFile`/`SetFileName` only sets the start folder there.
 - Names come back in the composed Unicode form (NFC) that Windows programs expect, whatever form the Mac folder holds them in.
 
@@ -69,6 +75,8 @@ program (comdlg32 / shell32)  --__wine_macdrv_request(MACDRV_REQUEST_PANEL)-->  
 
 ## Limits
 
+- Changes the program makes from inside `OnTypeChange` (`SetFileName`, `SetFileTypeIndex`) don't reach the open panel.
+- A pattern in `lpstrFile` (`*.txt`, an old way to set the filter) isn't used as a filter; only the program's filters are.
 - Wine's own Windows dialogs are still used for everything in the fallback list.
 - The "Show:" pop-up's label is English.
 - A panel of its own in front of a program that isn't the active app makes it active (as a Windows dialog does).

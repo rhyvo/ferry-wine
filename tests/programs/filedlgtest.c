@@ -16,6 +16,9 @@
  *   ansi               GetOpenFileNameA; also logs the bytes and the code page
  *   owner-closed       GetOpenFileNameW; its window is destroyed 6 seconds later, while it's open
  *   open-no-owner      GetOpenFileNameW without an owner window
+ *   fullscreen-no-owner  its window covers the screen (topmost), then GetOpenFileNameW without an owner
+ *   createprompt       GetOpenFileNameW with OFN_CREATEPROMPT (the Mac panel must not be used)
+ *   item-createprompt  IFileOpenDialog with FOS_CREATEPROMPT (the Mac panel must not be used)
  *   second             GetOpenFileNameW, and 5 seconds later, while it's open, another one
  *
  * Third argument (optional): the start folder (a Windows path).
@@ -215,6 +218,8 @@ static void item_dialog(const char *what)
     IFileDialog_GetOptions(dialog, &options);
     if (!strcmp(what, "item-folder"))
         IFileDialog_SetOptions(dialog, options | FOS_PICKFOLDERS);
+    else if (!strcmp(what, "item-createprompt"))
+        IFileDialog_SetOptions(dialog, options | FOS_CREATEPROMPT);
     else
         IFileDialog_SetFileTypes(dialog, ARRAY_SIZE(filters), filters);
     if (start_folder && SUCCEEDED(SHCreateItemFromParsingName(start_folder, NULL, &IID_IShellItem, (void **)&folder)))
@@ -312,7 +317,8 @@ static void run(void)
     BOOL ret;
 
     log_line("start %s", mode);
-    if (!strcmp(mode, "item-open") || !strcmp(mode, "item-folder") || !strcmp(mode, "customize-edit"))
+    if (!strcmp(mode, "item-open") || !strcmp(mode, "item-folder") || !strcmp(mode, "customize-edit") ||
+        !strcmp(mode, "item-createprompt"))
     {
         item_dialog(mode);
         return;
@@ -352,8 +358,10 @@ static void run(void)
         SetTimer(main_hwnd, 2, 6000, NULL);
     else if (!strcmp(mode, "second"))
         SetTimer(main_hwnd, 3, 5000, NULL);
-    else if (!strcmp(mode, "open-no-owner"))
+    else if (!strcmp(mode, "open-no-owner") || !strcmp(mode, "fullscreen-no-owner"))
         ofn.hwndOwner = NULL;
+    else if (!strcmp(mode, "createprompt"))
+        ofn.Flags |= OFN_CREATEPROMPT;
 
     dialog_running = TRUE;
     ret = !strcmp(mode, "save-defext") ? GetSaveFileNameW(&ofn) : GetOpenFileNameW(&ofn);
@@ -378,7 +386,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE prev, WCHAR *cmdline, int show
     mode = mode_buf;
     log_path = argv[2];
     if (argc > 3) start_folder = argv[3];
-    fullscreen = !strcmp(mode, "fullscreen");
+    fullscreen = !strncmp(mode, "fullscreen", 10);
 
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     wc.lpfnWndProc = wndproc;

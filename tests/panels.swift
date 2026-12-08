@@ -12,6 +12,11 @@
 //                                         opens, a file is selected
 //   panels.swift name <pid> <text>        types the Save panel's name field
 //   panels.swift select <pid> <name…>     selects those files in the panel's folder (clicks)
+//   panels.swift view <pid> <icons|list>  the file browser's view (⌘1 / ⌘2)
+//   panels.swift expand <pid> <folder>    list view: shows that folder's files under it
+//   panels.swift alert <pid>              prints the text of an alert sheet on the panel (exit 1: none)
+//   panels.swift dismiss <pid>            presses that alert's first button
+//   panels.swift where <pid>              the folder the panel shows ("Where:" pop-up)
 //   panels.swift press <pid> <OK|Cancel>  presses the panel's Open/Save or Cancel button
 //   panels.swift windows <pid>            the app's windows on screen, front to back:
 //                                         "<level> <x> <y> <width> <height>"
@@ -166,7 +171,7 @@ case ("select", 3...):
     func item(_ e: AXUIElement, _ name: String, _ depth: Int) -> AXUIElement? {
         if depth > 12 { return nil }
         if role(e) != kAXRowRole, title(e) == name || title(e).hasPrefix(name + ","), attr(e, kAXPositionAttribute) != nil { return e }
-        if role(e) == kAXStaticTextRole, value(e) == name { return e }
+        if [kAXStaticTextRole, kAXTextFieldRole].contains(role(e)), value(e) == name { return e }  /* list view */
         for c in children(e) { if let found = item(c, name, depth + 1) { return found } }
         return nil
     }
@@ -192,6 +197,37 @@ case ("select", 3...):
         }
         usleep(400_000)
     }
+case ("view", 3):
+    // the file browser's view: icons (⌘1) or list (⌘2)
+    key(args[1], args[2] == "list" ? 19 /* 2 */ : 18 /* 1 */, [.maskCommand])
+    usleep(800_000)
+case ("expand", 3):
+    // list view: opens the folder's disclosure triangle, so its files show under it
+    func row(_ e: AXUIElement, _ depth: Int) -> AXUIElement? {
+        if depth > 14 { return nil }
+        if role(e) == kAXRowRole, all(e).contains(where: { value($0) == args[2] || title($0) == args[2] }) { return e }
+        for c in children(e) where attr(c, kAXDescriptionAttribute) as? String != "sidebar" { if let found = row(c, depth + 1) { return found } }
+        return nil
+    }
+    guard let r = row(needPanel(args[1]), 0) else { fail("no row \(args[2])") }
+    if AXUIElementSetAttributeValue(r, "AXDisclosing" as CFString, kCFBooleanTrue) != .success,
+       let triangle = all(r).first(where: { role($0) == "AXDisclosureTriangle" }) {
+        _ = press(triangle)
+    }
+    usleep(800_000)
+case ("alert", 2):
+    // the text of an alert sheet on the panel (exit 1: none)
+    guard let sheet = all(needPanel(args[1])).dropFirst().first(where: { role($0) == "AXSheet" }) else { exit(1) }
+    for e in all(sheet) where role(e) == kAXStaticTextRole { print(value(e)) }
+case ("dismiss", 2):
+    // presses the alert sheet's default button
+    guard let sheet = all(needPanel(args[1])).dropFirst().first(where: { role($0) == "AXSheet" }),
+          let button = all(sheet).first(where: { role($0) == kAXButtonRole }) else { fail("no alert") }
+    exit(press(button) ? 0 : 1)
+case ("where", 2):
+    // the folder the panel shows (its "Where:" pop-up)
+    guard let popup = all(needPanel(args[1])).first(where: { ident($0) == "where popup" }) else { fail("no Where: pop-up") }
+    print(value(popup))
 case ("press", 3):
     let id = args[2] == "OK" ? "OKButton" : "CancelButton"
     guard let button = all(needPanel(args[1])).first(where: { ident($0) == id }) else { fail("no \(args[2]) button") }
@@ -222,5 +258,5 @@ case ("layer", 3):
     }
     fail("window \(args[2]) isn't on screen")
 default:
-    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | press <pid> <OK|Cancel> | windows <pid> | layer <pid> <title>")
+    fail("Usage: panels.swift find <pid…> | popup <pid> | choose <pid> <item> | checkbox <pid> <title> [on|off] | goto <pid> <path> | name <pid> <text> | select <pid> <name…> | view <pid> <icons|list> | expand <pid> <folder> | alert <pid> | dismiss <pid> | where <pid> | press <pid> <OK|Cancel> | windows <pid> | layer <pid> <title>")
 }

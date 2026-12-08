@@ -9,7 +9,8 @@ can't do everything the program asked, the Windows dialog shows as before, after
 - winemac.drv: MACDRV_REQUEST_PANEL / _PANEL_STATE / _PANEL_CANCEL on the request call of patch
   0023 (include/wine/macdrv_request.h). cocoa_panel.m shows an NSOpenPanel or NSSavePanel as a
   sheet on the owner when it is one of the program's top-level windows, otherwise on its own in
-  front (above the program's windows), with beginSheetModalForWindow:/beginWithCompletionHandler:,
+  front (above the program's windows, also when their levels change later: adjustWindowLevels
+  calls macdrv_panel_levels_changed), with beginSheetModalForWindow:/beginWithCompletionHandler:,
   so no thread is blocked. Its accessory view has a "Show:" pop-up for the filters (the panel's
   delegate checks each file against the chosen filter's patterns) and the supported controls.
   Save: the extension is added to a name without one (the filter's "*.ext", else the default)
@@ -23,7 +24,9 @@ can't do everything the program asked, the Windows dialog shows as before, after
   read-only" box, Windows paths, the A code page for the A calls). The item dialog maps check
   buttons, combo boxes, radio button lists and text to the panel, sends OnTypeChange and OnFileOk
   (a veto shows the panel again) and sets its results, folder, file name and type index.
-  Falls back on: hooks, templates, old-style multi-select, other customize controls, an item
+  GetOpenFileName's multi-select must stay in one folder (its result is one folder and names):
+  the panel's delegate refuses files from several folders. A hidden owner cancels the panel.
+  Falls back on: hooks, templates, OFN_/FOS_CREATEPROMPT, old-style multi-select, other customize controls, an item
   filter, a start folder outside the file system, folder pickers with a callback, a root or
   files, a captured display, another panel open, no Mac driver.
 - shell32: SHBrowseForFolder uses comdlg32's __wine_mac_folder_panel.
@@ -74,7 +77,7 @@ index 79c951d..1c8014d 100644
  #define ONOPEN_OPEN   2
  #define ONOPEN_SEARCH 3
 diff --git a/dlls/comdlg32/comdlg32.spec b/dlls/comdlg32/comdlg32.spec
-index 01c7cf6..9c957bd 100644
+index 01c7cf6..551994e 100644
 --- a/dlls/comdlg32/comdlg32.spec
 +++ b/dlls/comdlg32/comdlg32.spec
 @@ -26,3 +26,6 @@
@@ -83,7 +86,7 @@ index 01c7cf6..9c957bd 100644
  @ stub dwOKSubclass
 +
 +# Ferry: SHBrowseForFolder's Mac panel (FERRY_MAC_PANELS=on)
-+@ cdecl -private __wine_mac_folder_panel(long wstr str ptr)
++@ cdecl -private __wine_mac_folder_panel(ptr wstr str long ptr)
 diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
 index 9db9bcf..9fc5c6d 100644
 --- a/dlls/comdlg32/filedlg.c
@@ -179,7 +182,7 @@ index 57c8911..6db87ee 100644
   * Control IDs
   */
 diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
-index d8c64a2..f7b32c6 100644
+index d8c64a2..6c0b6dd 100644
 --- a/dlls/comdlg32/itemdlg.c
 +++ b/dlls/comdlg32/itemdlg.c
 @@ -19,6 +19,7 @@
@@ -207,7 +210,7 @@ index d8c64a2..f7b32c6 100644
  } FileDialogImpl;
  
  /**************************************************************************
-@@ -2524,13 +2528,239 @@ static ULONG WINAPI IFileDialog2_fnRelease(IFileDialog2 *iface)
+@@ -2524,13 +2528,244 @@ static ULONG WINAPI IFileDialog2_fnRelease(IFileDialog2 *iface)
      return ref;
  }
  
@@ -256,6 +259,11 @@ index d8c64a2..f7b32c6 100644
 +        macpanel_fallback("custom item filter");
 +        return E_NOTIMPL;
 +    }
++    if (This->dlg_type == ITEMDLG_TYPE_OPEN && (This->options & FOS_CREATEPROMPT))
++    {
++        macpanel_fallback("the program lets the user type a new name (FOS_CREATEPROMPT)");
++        return E_NOTIMPL;
++    }
 +    LIST_FOR_EACH_ENTRY(ctrl, &This->cctrls, customctrl, entry)
 +    {
 +        switch (ctrl->type)
@@ -265,7 +273,7 @@ index d8c64a2..f7b32c6 100644
 +        case IDLG_CCTRL_RADIOBUTTONLIST:
 +        case IDLG_CCTRL_TEXT:
 +            if (!(ctrl->cdcstate & CDCS_VISIBLE)) continue;
-+            if (control_count == MACDRV_PANEL_MAX_CONTROLS)
++            if (control_count == MACDRV_PANEL_MAX_CONTROLS || list_count(&ctrl->sub_items) > 64)
 +            {
 +                macpanel_fallback("too many customize controls");
 +                return E_NOTIMPL;
@@ -337,7 +345,7 @@ index d8c64a2..f7b32c6 100644
 +                value = MACDRV_PANEL_NONE;
 +                LIST_FOR_EACH_ENTRY(item, &ctrl->sub_items, cctrl_item, entry)
 +                {
-+                    if (!(item->cdcstate & CDCS_VISIBLE) || count == ARRAY_SIZE(labels)) continue;
++                    if (!(item->cdcstate & CDCS_VISIBLE)) continue;
 +                    if (has_selection && item->id == selected) value = count;
 +                    item_ids[i][count] = item->id;
 +                    labels[count++] = item->label;
@@ -447,7 +455,7 @@ index d8c64a2..f7b32c6 100644
      return create_dialog(This, hwndOwner);
  }
  
-@@ -2916,6 +3146,7 @@ static HRESULT WINAPI IFileDialog2_fnSetFilter(IFileDialog2 *iface, IShellItemFi
+@@ -2916,6 +3151,7 @@ static HRESULT WINAPI IFileDialog2_fnSetFilter(IFileDialog2 *iface, IShellItemFi
  {
      FileDialogImpl *This = impl_from_IFileDialog2(iface);
      FIXME("stub - %p (%p)\n", This, pFilter);
@@ -457,10 +465,10 @@ index d8c64a2..f7b32c6 100644
  
 diff --git a/dlls/comdlg32/macpanel.c b/dlls/comdlg32/macpanel.c
 new file mode 100644
-index 0000000..b06e635
+index 0000000..f555902
 --- /dev/null
 +++ b/dlls/comdlg32/macpanel.c
-@@ -0,0 +1,629 @@
+@@ -0,0 +1,642 @@
 +/*
 + * Mac Open and Save panels for the file dialogs (FERRY_MAC_PANELS=on)
 + *
@@ -573,7 +581,7 @@ index 0000000..b06e635
 +}
 +
 +/* adds a string to the request; returns its offset */
-+UINT macpanel_string(struct macpanel *p, const WCHAR *str)
++static UINT macpanel_string(struct macpanel *p, const WCHAR *str)
 +{
 +    UINT len, offset = p->req->strings_len;
 +
@@ -779,13 +787,19 @@ index 0000000..b06e635
 +
 +    while (!done)
 +    {
-+        if (p->owner && !IsWindow(p->owner))
++        /* a sheet goes away with a hidden owner: nobody could close it */
++        if (p->owner && (!IsWindow(p->owner) || (root && !IsWindowVisible(root))))
 +        {
-+            TRACE("the owner %p is gone\n", p->owner);
++            TRACE("the owner %p is gone or hidden\n", p->owner);
 +            request(MACDRV_REQUEST_PANEL_CANCEL, &state, sizeof(state));
 +            break;
 +        }
-+        MsgWaitForMultipleObjectsEx(0, NULL, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
++        if (MsgWaitForMultipleObjectsEx(0, NULL, 250, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_TIMEOUT &&
++            !request(MACDRV_REQUEST_PANEL_STATE, &state, sizeof(state)) && state.status != MACDRV_PANEL_OPEN)
++        {
++            done = TRUE;  /* closed, though its event hasn't come */
++            break;
++        }
 +        while (!done && PeekMessageW(&msg, 0, 0, 0, PM_REMOVE))
 +        {
 +            if (msg.hwnd == helper && msg.message == WM_MACPANEL)
@@ -992,8 +1006,14 @@ index 0000000..b06e635
 +        macpanel_fallback("the program uses a dialog template (OFN_ENABLETEMPLATE)");
 +        return -1;
 +    }
++    if (!save && (ofn->Flags & OFN_CREATEPROMPT))
++    {
++        macpanel_fallback("the program lets the user type a new name (OFN_CREATEPROMPT)");
++        return -1;
++    }
 +
-+    if (!save && (ofn->Flags & OFN_ALLOWMULTISELECT)) flags |= MACDRV_PANEL_MULTIPLE;
++    /* one folder: the result is that folder and the names in it */
++    if (!save && (ofn->Flags & OFN_ALLOWMULTISELECT)) flags |= MACDRV_PANEL_MULTIPLE | MACDRV_PANEL_ONE_FOLDER;
 +    if (ofn->Flags & OFN_NODEREFERENCELINKS) flags |= MACDRV_PANEL_NO_ALIASES;
 +    if (ofn->Flags & OFN_FORCESHOWHIDDEN) flags |= MACDRV_PANEL_SHOW_HIDDEN;
 +    if (save && info->defext) flags |= MACDRV_PANEL_ADD_EXT;
@@ -1063,11 +1083,12 @@ index 0000000..b06e635
 +/***********************************************************************
 + *      __wine_mac_folder_panel   (COMDLG32.@)
 + *
-+ * Ferry: SHBrowseForFolder's Mac panel. S_OK with the folder chosen in path (MAX_PATH),
++ * Ferry: SHBrowseForFolder's Mac panel (new_folder: a New Folder button). S_OK with the folder chosen in path (MAX_PATH),
 + * S_FALSE if cancelled, E_NOTIMPL to show the Windows dialog: Mac panels are off, or (logged)
 + * unsupported says why the panel can't do it, or it couldn't be shown.
 + */
-+HRESULT CDECL __wine_mac_folder_panel(HWND owner, const WCHAR *title, const char *unsupported, WCHAR *path)
++HRESULT CDECL __wine_mac_folder_panel(HWND owner, const WCHAR *title, const char *unsupported, BOOL new_folder,
++                                      WCHAR *path)
 +{
 +    struct macpanel *p;
 +    HRESULT hr;
@@ -1078,7 +1099,7 @@ index 0000000..b06e635
 +        macpanel_fallback(unsupported);
 +        return E_NOTIMPL;
 +    }
-+    p = macpanel_create(owner, MACDRV_PANEL_FOLDERS);
++    p = macpanel_create(owner, MACDRV_PANEL_FOLDERS | (new_folder ? 0 : MACDRV_PANEL_NO_NEW_FOLDER));
 +    macpanel_set_title(p, title, NULL, NULL);
 +    hr = macpanel_run(p);
 +    if (hr == S_OK && wcslen(p->paths) >= MAX_PATH)
@@ -1091,22 +1112,24 @@ index 0000000..b06e635
 +    return FAILED(hr) ? E_NOTIMPL : hr;
 +}
 diff --git a/dlls/shell32/brsfolder.c b/dlls/shell32/brsfolder.c
-index 36607ca..ac898e4 100644
+index 36607ca..edca113 100644
 --- a/dlls/shell32/brsfolder.c
 +++ b/dlls/shell32/brsfolder.c
-@@ -1203,6 +1203,41 @@ LPITEMIDLIST WINAPI SHBrowseForFolderA (LPBROWSEINFOA lpbi)
+@@ -1203,6 +1203,46 @@ LPITEMIDLIST WINAPI SHBrowseForFolderA (LPBROWSEINFOA lpbi)
   * NOTES
   *  crashes when passed a null pointer
   */
 +/* Ferry: the Mac panel (FERRY_MAC_PANELS=on), through comdlg32; E_NOTIMPL: show the dialog */
 +static HRESULT mac_folder_panel(BROWSEINFOW *bi, LPITEMIDLIST *ret)
 +{
-+    HRESULT (CDECL *panel)(HWND, const WCHAR *, const char *, WCHAR *);
++    HRESULT (CDECL *panel)(HWND, const WCHAR *, const char *, BOOL, WCHAR *);
 +    const char *unsupported = NULL;
-+    WCHAR path[MAX_PATH];
++    WCHAR path[MAX_PATH], value[8];
 +    HMODULE comdlg32;
 +    HRESULT hr;
++    DWORD len = GetEnvironmentVariableW(L"FERRY_MAC_PANELS", value, ARRAY_SIZE(value));
 +
++    if (!len || len >= ARRAY_SIZE(value) || wcscmp(value, L"on")) return E_NOTIMPL;
 +    if (!(comdlg32 = LoadLibraryW(L"comdlg32.dll"))) return E_NOTIMPL;
 +    if (!(panel = (void *)GetProcAddress(comdlg32, "__wine_mac_folder_panel")))
 +    {
@@ -1117,17 +1140,20 @@ index 36607ca..ac898e4 100644
 +    else if (bi->pidlRoot) unsupported = "folder picker with a custom root";
 +    else if (bi->ulFlags & (BIF_BROWSEFORCOMPUTER | BIF_BROWSEFORPRINTER | BIF_BROWSEINCLUDEFILES))
 +        unsupported = "folder picker for computers, printers or files";
-+    hr = panel(bi->hwndOwner, bi->lpszTitle, unsupported, path);
++    hr = panel(bi->hwndOwner, bi->lpszTitle, unsupported,
++               (bi->ulFlags & BIF_NEWDIALOGSTYLE) && !(bi->ulFlags & BIF_NONEWFOLDERBUTTON), path);
 +    FreeLibrary(comdlg32);
 +    if (hr != S_OK) return hr;
 +
 +    if (!(*ret = ILCreateFromPathW(path))) return S_FALSE;
-+    if (bi->pszDisplayName)
 +    {
 +        SHFILEINFOW info;
-+        if (SHGetFileInfoW((const WCHAR *)*ret, 0, &info, sizeof(info), SHGFI_PIDL | SHGFI_DISPLAYNAME))
-+            lstrcpynW(bi->pszDisplayName, info.szDisplayName, MAX_PATH);
-+        else
++        if (SHGetFileInfoW((const WCHAR *)*ret, 0, &info, sizeof(info), SHGFI_PIDL | SHGFI_DISPLAYNAME | SHGFI_SYSICONINDEX))
++        {
++            bi->iImage = info.iIcon;
++            if (bi->pszDisplayName) lstrcpynW(bi->pszDisplayName, info.szDisplayName, MAX_PATH);
++        }
++        else if (bi->pszDisplayName)
 +            lstrcpynW(bi->pszDisplayName, PathFindFileNameW(path), MAX_PATH);
 +    }
 +    return S_OK;
@@ -1136,7 +1162,7 @@ index 36607ca..ac898e4 100644
  LPITEMIDLIST WINAPI SHBrowseForFolderW (LPBROWSEINFOW lpbi)
  {
      browse_info info;
-@@ -1210,6 +1245,10 @@ LPITEMIDLIST WINAPI SHBrowseForFolderW (LPBROWSEINFOW lpbi)
+@@ -1210,6 +1250,10 @@ LPITEMIDLIST WINAPI SHBrowseForFolderW (LPBROWSEINFOW lpbi)
      HRESULT hr;
      const WCHAR * templateName;
      INITCOMMONCONTROLSEX icex;
@@ -1159,12 +1185,25 @@ index f86ba6b..3cc0d09 100644
  	cocoa_status_item.m \
  	cocoa_window.m \
  	display.c \
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index b31691a..d318894 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -765,6 +765,8 @@ - (void) adjustWindowLevels:(BOOL)active
+                     [window setLevel:newLevel];
+             }
+         }
++
++        macdrv_panel_levels_changed();  /* Ferry: a Mac panel of its own stays in front */
+     }
+ 
+     - (void) adjustWindowLevels
 diff --git a/dlls/winemac.drv/cocoa_panel.m b/dlls/winemac.drv/cocoa_panel.m
 new file mode 100644
-index 0000000..29c8f98
+index 0000000..1c4b277
 --- /dev/null
 +++ b/dlls/winemac.drv/cocoa_panel.m
-@@ -0,0 +1,568 @@
+@@ -0,0 +1,615 @@
 +/*
 + * MACDRV Mac Open and Save panels for Windows file dialogs
 + *
@@ -1226,6 +1265,8 @@ index 0000000..29c8f98
 +@end
 +
 +static WineFilePanel *active_panel;
++
++static NSInteger top_window_level(void);
 +
 +
 +/* Windows wildcard matching: '*' any run, '?' any one character; case was folded by the caller. */
@@ -1324,6 +1365,29 @@ index 0000000..29c8f98
 +        return filename;
 +    }
 +
++    /* MACDRV_PANEL_ONE_FOLDER: GetOpenFileName's result names one folder for all the files, while
++       the panel can pick them in several (list view, Recents, search). The panel shows the error
++       and stays open. */
++    - (BOOL) panel:(id)sender validateURL:(NSURL*)url error:(NSError**)outError
++    {
++        NSURL *folder;
++
++        if (!(flags & MACDRV_PANEL_ONE_FOLDER) || ![sender isKindOfClass:[NSOpenPanel class]]) return YES;
++        folder = [[url URLByDeletingLastPathComponent] URLByStandardizingPath];
++        for (NSURL *other in [(NSOpenPanel*)sender URLs])
++        {
++            if ([[[other URLByDeletingLastPathComponent] URLByStandardizingPath] isEqual:folder]) continue;
++            TRACE("%s and %s are in different folders\n", [[url path] UTF8String], [[other path] UTF8String]);
++            if (outError)
++                *outError = [NSError errorWithDomain:NSCocoaErrorDomain code:NSFileReadUnknownError userInfo:@{
++                    NSLocalizedDescriptionKey: @"Choose files from one folder.",
++                    NSLocalizedRecoverySuggestionErrorKey: @"This program can open several files only when they are in the same folder.",
++                }];
++            return NO;
++        }
++        return YES;
++    }
++
 +    - (void) typeChanged:(id)sender
 +    {
 +        filterIndex = [typePopup indexOfSelectedItem];
@@ -1372,6 +1436,18 @@ index 0000000..29c8f98
 +            status = MACDRV_PANEL_CANCELLED;
 +        TRACE("status %d, %lu paths, filter %u\n", status, (unsigned long)[paths count], filterIndex);
 +        if (!ended) macdrv_post_request_event(queue, hwnd, msg, MACDRV_EVENT_PANEL_DONE, NULL);
++    }
++
++    /* Main thread: a panel of its own stays above the program's windows (a topmost fullscreen
++       window's level is raised when the program is active, after the panel was shown). */
++    - (void) keepInFront
++    {
++        NSInteger level = MAX(top_window_level() + 1, NSModalPanelWindowLevel);
++
++        if (sheetWindow || status != MACDRV_PANEL_OPEN || [panel level] == level) return;
++        TRACE("level %ld\n", (long)level);
++        [panel setLevel:level];
++        [panel orderFrontRegardless];
 +    }
 +
 +    /* Main thread: closes the panel as cancelled. */
@@ -1512,7 +1588,7 @@ index 0000000..29c8f98
 +{
 +    NSInteger level = NSNormalWindowLevel;
 +
-+    for (NSWindow *window in [NSApp orderedWindows])
++    for (NSWindow *window in [NSApp windows])  /* not orderedWindows: it leaves out panels, which WineWindows are */
 +        if ([window isKindOfClass:[WineWindow class]] && [window isVisible] && [window level] > level)
 +            level = [window level];
 +    return level;
@@ -1610,7 +1686,7 @@ index 0000000..29c8f98
 +            wfp->status = MACDRV_PANEL_OPEN;
 +
 +            panel.delegate = wfp;
-+            panel.canCreateDirectories = YES;
++            panel.canCreateDirectories = !(req->flags & MACDRV_PANEL_NO_NEW_FOLDER);
 +            panel.showsHiddenFiles = (req->flags & MACDRV_PANEL_SHOW_HIDDEN) != 0;
 +            if (title)
 +            {
@@ -1637,12 +1713,11 @@ index 0000000..29c8f98
 +            }
 +            else
 +            {
-+                NSInteger level = top_window_level();
 +                [controller transformProcessToForeground:NO];
-+                if (level >= NSModalPanelWindowLevel) panel.level = level + 1;
-+                [panel beginWithCompletionHandler:handler];
++                [panel beginWithCompletionHandler:handler];  /* it sets the panel's own level: set ours after */
 +                [controller tryToActivateIgnoringOtherApps:YES];
 +                [panel makeKeyAndOrderFront:nil];
++                [wfp keepInFront];
 +            }
 +            active_panel = wfp;
 +        }
@@ -1721,6 +1796,17 @@ index 0000000..29c8f98
 +
 +
 +/***********************************************************************
++ *              macdrv_panel_levels_changed
++ *
++ * Main thread, after the program's window levels changed: a panel of its own stays in front.
++ */
++void macdrv_panel_levels_changed(void)
++{
++    [active_panel keepInFront];
++}
++
++
++/***********************************************************************
 + *              macdrv_panel_window_closing
 + *
 + * Main thread, before a Wine window closes: a panel shown as a sheet on it is cancelled.
@@ -1760,15 +1846,16 @@ index 2f41da2..aba356c 100644
  extern void check_retina_status(void);
  extern void init_user_driver(void);
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index ce5003d..b53ad8c 100644
+index ce5003d..6abef78 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
-@@ -623,4 +623,8 @@ extern int macdrv_post_notification(WineEventQueue *queue, void *hwnd, unsigned
+@@ -623,4 +623,9 @@ extern int macdrv_post_notification(WineEventQueue *queue, void *hwnd, unsigned
  extern void macdrv_activate_app(void);
  
  
 +/* Mac Open and Save panels */
 +extern void macdrv_panel_window_closing(WineWindow *window);
++extern void macdrv_panel_levels_changed(void);
 +
 +
  #endif  /* __WINE_MACDRV_COCOA_H */
@@ -1790,7 +1877,7 @@ index 7900b2f..7bdccaf 100644
          return STATUS_NOT_IMPLEMENTED;
      }
 diff --git a/include/wine/macdrv_request.h b/include/wine/macdrv_request.h
-index fdb4627..602167b 100644
+index fdb4627..81662ad 100644
 --- a/include/wine/macdrv_request.h
 +++ b/include/wine/macdrv_request.h
 @@ -42,12 +42,17 @@ enum macdrv_request_code
@@ -1811,7 +1898,7 @@ index fdb4627..602167b 100644
  };
  
  /* MACDRV_REQUEST_NOTIFY: posts a Mac notification (through the Ferry Notifications app).
-@@ -66,4 +71,88 @@ struct macdrv_notify_request
+@@ -66,4 +71,90 @@ struct macdrv_notify_request
      WCHAR  text[256];
  };
  
@@ -1833,6 +1920,8 @@ index fdb4627..602167b 100644
 +#define MACDRV_PANEL_ADD_EXT        0x0020  /* Save: add the extension (the current filter's first
 +                                               "*.ext", else default_ext) to a name without one */
 +#define MACDRV_PANEL_ADD_EXT_IF_DIFFERENT 0x0040 /* ...or to a name with another one */
++#define MACDRV_PANEL_ONE_FOLDER     0x0080  /* with MACDRV_PANEL_MULTIPLE: the files must be in one folder */
++#define MACDRV_PANEL_NO_NEW_FOLDER  0x0100  /* no New Folder button */
 +
 +/* why the panel wasn't shown */
 +#define MACDRV_PANEL_BUSY       ((LONG)0x80000011)  /* STATUS_DEVICE_BUSY: another Mac panel is open in this program */
