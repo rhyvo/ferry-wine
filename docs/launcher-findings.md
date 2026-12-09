@@ -19,7 +19,7 @@ How it was tested (2026-12-07):
 | EA app | 13.841.0.6354 | `EADesktop.exe` itself (`libcef.dll` beside it); children `EACefSubProcess.exe --type=…` | blank: `dark=0% colours=1` (flat navy) | **sign-in page drawn**: `colours=347`, no GPU process | **yes** |
 | Ubisoft Connect | installer of 2026-12-07 | `upc.exe` itself (`libcef.dll` beside it); children `UplayWebCore.exe --type=…` | blank: `dark=0% colours=1` (flat dark grey) | still blank: `upc.exe` doesn't pass its command line to CEF (it still starts `--type=gpu-process`) | no |
 | Battle.net | 2.54.0.18074 (Chrome 108) | `Battle.net.exe` (Qt window, CEF inside); children `Battle.net.exe --type=…` | the Qt half of "Battle.net Login" draws, the web half (the login form) stays one flat colour: `colours=82` in all | **login page drawn**: `colours=357`, no GPU process | **yes** |
-| Rockstar Games Launcher | **BLOCKED** (owner action) | not reached | not reached | not reached | no |
+| Rockstar Games Launcher | not installed: its installer stops at "Preparing to Install" (11.23-ferry2 and plain Wine Staging 11.23) | not reached | not reached | not reached | no |
 
 WEBVIEW2_ARGS: none
 
@@ -61,10 +61,15 @@ None of the launchers tested drew its sign-in through WebView2: the EA app, Ubis
 
 ### Rockstar Games Launcher
 
-**BLOCKED, owner action:** the owner clicks through Rockstar's licence once in a throwaway setup.
+**Can't be installed under Wine** (tested by hand 2026-12-09, the owner clicking through Rockstar's licence in a throwaway setup).
 
-- Installer: `Rockstar-Games-Launcher.exe`. Even with its `/silent` switch it opened its "Language select" page and waited; its next pages ask the user to accept Rockstar's licence agreement. Accepting an agreement isn't something these tests do on the owner's behalf, so it wasn't installed and has no table entry yet.
-- Once it is installed, the same check applies: capture its window, list its processes, add `--in-process-gpu --disable-gpu-compositing` to its browser process by hand, and add a table row (with a `tests/launchers.sh` row) only if that draws it.
+- Installer: `Rockstar-Games-Launcher.exe`, Rockstar's official download. Even with its `/silent` switch it opens its "Language select" page and waits; its next pages ask the user to accept Rockstar's licence agreement, which the owner did by hand.
+- What it finishes: the launcher's files, Visual C++ and Rockstar's background service. Then it stops for good at "Preparing to Install" and never installs Social Club.
+- The same on Ferry's Wine Engine 11.23-ferry2 and on plain Wine Staging 11.23, so it's a Wine problem, not one of this engine's patches.
+- Without Social Club the launcher can't open: it shows Rockstar's error asking the user to visit rockstar.com, and closes. So its window, its browser process and the CEF rule were never reached, and it has no table entry.
+- CodeWeavers' open-source Wine has no working fix for it either: its "heap tail" change for this installer (CodeWeavers bug 18582, `docs/codeweavers-changes-catalog.md`) is unused code in 26.3, so it wasn't ported.
+- Rockstar games bought on Steam get the launcher and Social Club from Steam, without this installer. That route hasn't been tested on this engine.
+- Patch 0022's Rockstar part (⌘Q quits Social Club's helpers) is in the code but unverified, since the launcher can't be installed (`docs/patches.md`).
 
 ## Checked with the rule built in
 

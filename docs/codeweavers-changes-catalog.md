@@ -44,7 +44,7 @@ Columns in the tables: **What**, **Where (marker/bug)**, **Helps**, **Lines** (a
 | **Ubisoft Connect** `upc.exe`, `UplayWebCore.exe` | Writes a missing `vk_swiftshader_icd.json` when the app sets `VK_ICD_FILENAMES` | kernelbase/process.c (CW 19252) | 45 | Yes |
 | Ubisoft Connect (32-bit CEF 111/135) | Same CEF command-line byte-patch | ntdll/loader.c (CW 19252, 25737) | ~40 | i386 only; matters only for 32-bit CEF |
 | **Rockstar Launcher/Social Club**, **BeamNG**, **Wizard101**, **EA app** (Qt5WebEngine) | Byte-patches `gs:0x8` reads in CEF/Qt WebEngine | ntdll/loader.c (CW 18582, 22584, 19114, 16900, 21548) | ~300 | **Not needed**: needed only because CodeWeavers' open-source Wine reverts upstream's GSBASE swapping (see §10). 11.23 swaps GSBASE, so `gs:0x8` already works |
-| Rockstar Launcher installer | Always adds a heap tail to every allocation | ntdll/heap.c (CW 18582) | 4 | Yes, but costs memory for every app; make it opt-in only |
+| Rockstar Launcher installer | Always adds a heap tail to every allocation | ntdll/heap.c (CW 18582) | 4 | Yes, but costs memory for every app; make it opt-in only. Update 2026-12-09: unused code in 26.3, and the installer still stops at "Preparing to Install" on Wine Staging 11.23 (`docs/launcher-findings.md`); not ported |
 | Rockstar Launcher service | `services.exe` pipe timeout 10 s → 40 s (slow start under Rosetta) | programs/services (CW 20218) | 5 | Yes (line 44 unchanged) |
 | **GOG Galaxy** | Rewrites `bind()` to `127.x.y.z` → `127.0.0.1` (macOS only allows 127.0.0.1) | server/sock.c (CW 24472) | 12 | Yes |
 | GOG Galaxy | No Dock icon for `GOG Galaxy Notifications Renderer.exe` | winemac cocoa_app.m (CW 24141) | 22 | Yes |
