@@ -26,9 +26,9 @@ Ferry's Wine Engine is [Wine Staging](https://gitlab.winehq.org/wine/wine-stagin
 - **Fixes from CodeWeavers' open-source Wine:** Rosetta 2, the 32↔64-bit switch, 32-bit OpenGL, every display mode, PlayStation rumble over Bluetooth, video colours, microphone permission, and the Steam, Epic, GOG and Battle.net launchers (the Rockstar Games Launcher can't be installed under Wine yet: [docs/launcher-findings.md](docs/launcher-findings.md)).
 - **Mac integration:** a Windows program's menus show in the Mac menu bar, with the messages and shortcut labels Windows menus have and one Window menu, a Mac Edit menu when it has none, its tray notifications can show as Mac notifications, and its Open and Save dialogs as the Mac's own panels.
 - **Graphics:** WineD3D for DirectX 11 and older, and Vulkan through the bundled MoltenVK, on Metal. In Ferry, DirectX 10 and 11 games can use DXVK too.
-- **Coming to Intel Macs with Ferry 1.6:** DirectX 12 and newer Vulkan games, through an optional download (vkd3d-proton and a more capable Vulkan driver) and a Vulkan driver picker in Ferry. It needs graphics that support it, likely the AMD Radeon models; not built yet.
+- **DirectX 12 and newer Vulkan on Intel Macs:** through MetalVulkan, an optional download in Ferry (vkd3d-proton and a more capable Vulkan driver), with a Vulkan driver picker. It needs AMD graphics that support Metal 3 and macOS 15 or later.
 
-> **Pre-release.** The engine ships with Ferry 1.6.0. Until then its builds are test builds: Ferry doesn't offer them, and they aren't meant for everyday use yet.
+> **Released with Ferry 1.6.0.** In Ferry it's labelled beta: install it from **Settings ▸ Components** and pick it in a game's settings.
 
 ## Requirements
 
