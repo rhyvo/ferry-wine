@@ -1,14 +1,13 @@
 Subject: winemac: A window that goes full screen at start stays where the program put it.
 
 Games put a borderless window at 0,0 and set the display mode. Cocoa keeps a window that doesn't
-cover its screen below the menu bar, so while the display still had its old, larger mode, Cocoa
-moved the window down by the menu bar's height (30 points) and Wine told the program it was at
-0,30. When the mode then changed, the window stayed there. A program that takes the pointer's screen
-position as a position in its window, which is right for a window at 0,0, then got clicks that much
-lower than the pointer. Going to a window and back to full screen put it at 0,0 again.
-
-It happened when the window came before the mode, and also the other way round when the mode was set
-before the program was the active app (macdrv keeps it until then) or before NSScreen showed it.
+cover its screen below the menu bar. So while a smaller mode is not in effect yet, it moves such a
+window down by the menu bar's height (30 points on the Mac this was checked on), and Wine tells the
+program it is at 0,30. That happens with the window before the mode, and with the mode set before the
+program is the active app (macdrv keeps the mode until then). When the mode changed, the window
+stayed at 0,30. A program that takes the pointer's screen position as a position in its window, right
+for one at 0,0, then sees every click 30 points too low. This is the likely cause of the clicks
+reported in some menus; no such program was tried.
 
 - Cocoa doesn't move a window that covers a display in the mode the program has set for it, even if
   that mode isn't in effect or NSScreen doesn't show it yet.
@@ -18,25 +17,29 @@ before the program was the active app (macdrv keeps it until then) or before NSS
 
 A borderless window smaller than the screen, with no mode set for it, is still kept below the menu
 bar, as before.
-Tested by tests/fullscreen.sh.
+
+Checked by tests/fullscreen.sh on one Mac (built-in display, no notch, 1408 x 881 to 1280 x 800): in
+four start orders the window, for the program and for the Mac, is at 0,30 without this patch and at
+0,0 with it, and a click at 300,400 reaches the program at 300,370 and at 300,400. Not checked: a
+notch, a second display, RetinaMode.
 ---
 diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
-index f4a55d4..5e4e2d6 100644
+index 04713ef..06fa30f 100644
 --- a/dlls/winemac.drv/cocoa_app.h
 +++ b/dlls/winemac.drv/cocoa_app.h
-@@ -135,6 +135,7 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
+@@ -140,6 +140,7 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
      - (double) ticksForEventTime:(NSTimeInterval)eventTime;
  
      - (void) windowGotFocus:(WineWindow*)window;
 +    - (BOOL) rectCoversChangedDisplay:(NSRect)rect;
      - (void) windowWasShown:(WineWindow*)window;
-     - (void) updateWindowsMenus;
-     - (BOOL) enterMenuLoopForWindow:(WineWindow*)window;
+     - (void) windowWasDestroyed;
+     - (void) quitQuestionWasShown:(NSWindow*)window;
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 2a996a1..9466cf6 100644
+index 9465c20..e20cd6a 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
-@@ -1028,11 +1028,39 @@ - (BOOL) setMode:(CGDisplayModeRef)mode forDisplay:(CGDirectDisplayID)displayID
+@@ -1050,11 +1050,39 @@ - (BOOL) setMode:(CGDisplayModeRef)mode forDisplay:(CGDirectDisplayID)displayID
          }
  
          if (ret)
@@ -77,7 +80,7 @@ index 2a996a1..9466cf6 100644
      {
          return ([originalDisplayModes count] > 0 || displaysCapturedForFullscreen);
 diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
-index 4eccfc8..6a23d7d 100644
+index 2d354c7..fd18f2f 100644
 --- a/dlls/winemac.drv/cocoa_window.h
 +++ b/dlls/winemac.drv/cocoa_window.h
 @@ -48,6 +48,9 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
@@ -90,7 +93,7 @@ index 4eccfc8..6a23d7d 100644
      BOOL shapeChangedSinceLastDraw;
  
      BOOL usePerPixelAlpha;
-@@ -111,4 +114,6 @@ - (void) updateForCursorClipping;
+@@ -113,4 +116,6 @@ - (void) updateForCursorClipping;
  
      - (void) setRetinaMode:(BOOL)mode;
  
@@ -98,7 +101,7 @@ index 4eccfc8..6a23d7d 100644
 +
  @end
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 7667af0..e5c807b 100644
+index 48692a1..296eaa6 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
 @@ -86,6 +86,13 @@ static NSUInteger style_mask_for_features(const struct macdrv_window_features* w

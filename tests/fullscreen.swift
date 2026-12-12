@@ -4,7 +4,10 @@
 //   fullscreen.swift modes                  its display modes' sizes, one per line
 //   fullscreen.swift window <pid>           the frame of the app's largest window on screen, as the
 //                                           window server has it: <x> <y> <width> <height>
-//   fullscreen.swift click <x> <y>          clicks there (points from the display's top left corner)
+//   fullscreen.swift click <pid> <x> <y>    clicks there (points from the display's top left corner), but
+//                                           only if that app's window is the front one there (exit 1:
+//                                           it isn't, nothing was clicked), and puts the pointer back
+//   fullscreen.swift idle                   seconds since someone last used the keyboard or pointer
 import AppKit
 
 func fail(_ message: String) -> Never {
@@ -26,13 +29,26 @@ case ("window", 2):
         .compactMap { CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary) }
     guard let f = frames.max(by: { $0.width * $0.height < $1.width * $1.height }) else { exit(1) }
     print(Int(f.minX), Int(f.minY), Int(f.width), Int(f.height))
-case ("click", 3):
-    guard let x = Double(args[1]), let y = Double(args[2]) else { fail("bad position") }
-    let p = CGPoint(x: x, y: y)
+case ("idle", 1):
+    print(Int(CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: CGEventType(rawValue: ~0)!)))
+case ("click", 4):
+    guard let x = Double(args[2]), let y = Double(args[3]) else { fail("bad position") }
+    let p = CGPoint(x: x, y: y), before = CGEvent(source: nil)!.location
+    let cursor = Int(CGWindowLevelForKey(.cursorWindow))
+    let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
+    let front = list.first {   // front to back
+        ($0[kCGWindowLayer as String] as? Int) != cursor &&
+            CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary)!.contains(p)
+    }
+    guard let owner = front?[kCGWindowOwnerPID as String] as? Int, owner == Int(args[1]) else {
+        FileHandle.standardError.write("not clicked: the window in front there is \(front?[kCGWindowOwnerName as String] ?? "nothing")'s\n".data(using: .utf8)!)
+        exit(1)
+    }
     for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
         CGEvent(mouseEventSource: nil, mouseType: type, mouseCursorPosition: p, mouseButton: .left)!.post(tap: .cghidEventTap)
         usleep(80_000)
     }
+    CGWarpMouseCursorPosition(before)
 default:
-    fail("Usage: fullscreen.swift screen | modes | window <pid> | click <x> <y>")
+    fail("Usage: fullscreen.swift screen | modes | window <pid> | idle | click <pid> <x> <y>")
 }

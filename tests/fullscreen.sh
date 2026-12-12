@@ -9,8 +9,8 @@
 #
 # Starts fstest.exe in a throwaway prefix in each of the orders programs use: the display mode before
 # the window, after it, right after it. With the screen unlocked the display really changes its mode,
-# and the test clicks in the window (it moves the pointer, and needs Accessibility permission for
-# this shell): leave the Mac alone while it runs. With the screen locked macOS refuses the mode, which
+# and the test clicks in the window, and only there (it moves the pointer, and needs Accessibility
+# permission for this shell): leave the Mac alone while it runs. With the screen locked macOS refuses the mode, which
 # Wine then keeps for when the program is active, and only the window's position is checked.
 set -euo pipefail
 
@@ -68,9 +68,15 @@ check() {
     else fail "$what: ${now#now: }"; fi
 
     if [[ $locked == 0 ]]; then
+        # Wine changes the mode once the program is the active app.
+        "$tools/menubar" front "$pid" || true
+        end=$((SECONDS + 10))
+        until [[ "$(fs screen)" == "$w $h" ]] || (( SECONDS >= end )); do sleep 0.5; done
+        sleep 2
         if [[ "$(fs screen)" == "$w $h" && "$(fs window "$pid")" == "0 0 $w $h" ]]; then pass "$what: the Mac has it there too"
         else fail "$what: the Mac's screen $(fs screen), window $(fs window "$pid")"; fi
-        fs click 300 400; sleep 0.5; fs click 300 10; sleep 0.5
+        fs click "$pid" 300 400 && sleep 0.5 && fs click "$pid" 300 10 || true
+        sleep 0.5
         clicks=$(tr -d '\r' <"$log" | grep '^click' || true)
         expected=$'click client 300,400 screen 300,400 cursor 300,400\nclick client 300,10 screen 300,10 cursor 300,10'
         if [[ "$clicks" == "$expected" ]]; then pass "$what: clicks land where the pointer is"
@@ -83,7 +89,7 @@ check() {
 check "the display mode, then the window" mode popup show
 check "the window, then the display mode" popup show wait mode wait
 check "the window, right after it the display mode" popup show mode
-check "a window made borderless" caption show mode strip pos
+check "a window made borderless, then the display mode" caption show strip pos wait mode wait
 
 stop_prefix_processes "$prefix"
 if [[ $failures -eq 0 ]]; then echo "Full screen test PASSED"; else echo "Full screen test FAILED ($failures failed)"; exit 1; fi
