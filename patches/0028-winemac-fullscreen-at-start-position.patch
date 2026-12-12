@@ -6,8 +6,8 @@ window down by the menu bar's height (30 points on the Mac this was checked on),
 program it is at 0,30. That happens with the window before the mode, and with the mode set before the
 program is the active app (macdrv keeps the mode until then). When the mode changed, the window
 stayed at 0,30. A program that takes the pointer's screen position as a position in its window, right
-for one at 0,0, then sees every click 30 points too low. This is the likely cause of the clicks
-reported in some menus; no such program was tried.
+for one at 0,0, then sees every click 30 points too low. tests/programs/fstest.c is such a program;
+no real game was tried.
 
 - Cocoa doesn't move a window that covers a display in the mode the program has set for it, even if
   that mode isn't in effect or NSScreen doesn't show it yet.
