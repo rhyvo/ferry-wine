@@ -17,6 +17,8 @@
 //   panels.swift alert <pid>              prints the text of an alert sheet on the panel (exit 1: none)
 //   panels.swift dismiss <pid>            presses that alert's first button
 //   panels.swift frontmost                the frontmost app's pid
+//   panels.swift other                    is an app of its own with a small window, for a minute: another
+//                                         app to switch to
 //   panels.swift where <pid>              the folder the panel shows ("Where:" pop-up)
 //   panels.swift press <pid> <OK|Cancel>  presses the panel's Open/Save or Cancel button
 //   panels.swift windows <pid>            the app's windows on screen, front to back:
@@ -83,7 +85,33 @@ func showPopup(_ p: AXUIElement) -> AXUIElement {
 
 func press(_ e: AXUIElement) -> Bool { AXUIElementPerformAction(e, kAXPressAction as CFString) == .success }
 
-// Keys go to the frontmost app's key window: bring the app forward and the panel to the front first.
+// The process whose window a click at that point would go to, as the window server decides it (it skips
+// see-through windows that take no clicks, such as Notification Center's over the whole screen).
+func windowOwner(at point: CGPoint) -> (pid: Int, name: String)? {
+    _ = NSApplication.shared
+    let height = CGDisplayBounds(CGMainDisplayID()).height
+    let number = NSWindow.windowNumber(at: NSPoint(x: point.x, y: height - point.y), belowWindowWithWindowNumber: 0)
+    let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]])?.first
+    guard let pid = info?[kCGWindowOwnerPID as String] as? Int else { return nil }
+    return (pid, info?[kCGWindowOwnerName as String] as? String ?? "")
+}
+
+// Keys and clicks go to whatever is in front, so right before each one these make sure that is the
+// program; if not, nothing is sent.
+func requireFrontmost(_ pid: String) {
+    let system = AXUIElementCreateSystemWide()
+    var front: pid_t = 0
+    if let a = attr(system, kAXFocusedApplicationAttribute) { AXUIElementGetPid(a as! AXUIElement, &front) }
+    if front == 0 { front = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0 }
+    guard front == pid_t(pid) else { fail("no key sent: app \(front) is in front, not \(pid)") }
+}
+
+func requireInFront(_ pid: String, at point: CGPoint) {
+    let owner = windowOwner(at: point)
+    guard let owner, owner.pid == Int(pid) else { fail("not clicked: the window there is \(owner?.name ?? "nobody")'s") }
+}
+
+// Brings the app forward and the panel to the front, then sends the key.
 func key(_ pid: String, _ code: CGKeyCode, _ flags: CGEventFlags = []) {
     let a = app(pid)
     _ = AXUIElementSetAttributeValue(a, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
@@ -93,6 +121,7 @@ func key(_ pid: String, _ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for down in [true, false] {
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!
         event.flags = flags
+        if down { requireFrontmost(pid) }
         event.post(tap: .cghidEventTap)
         usleep(50_000)
     }
@@ -193,6 +222,7 @@ case ("select", 3...):
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)!
             if i > 0 { event.flags = .maskCommand }
+            if type == .leftMouseDown { requireInFront(args[1], at: point) }
             event.post(tap: .cghidEventTap)
             usleep(80_000)
         }
@@ -225,6 +255,14 @@ case ("dismiss", 2):
     guard let sheet = all(needPanel(args[1])).dropFirst().first(where: { role($0) == "AXSheet" }),
           let button = all(sheet).first(where: { role($0) == kAXButtonRole }) else { fail("no alert") }
     exit(press(button) ? 0 : 1)
+case ("other", 1):
+    let other = NSApplication.shared
+    other.setActivationPolicy(.regular)
+    let window = NSWindow(contentRect: NSRect(x: 40, y: 100, width: 200, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+    window.title = "Ferry panel test: another app"
+    window.makeKeyAndOrderFront(nil)
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) { exit(0) }
+    other.run()
 case ("frontmost", 1):
     print(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)
 case ("where", 2):

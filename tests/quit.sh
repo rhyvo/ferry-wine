@@ -135,14 +135,14 @@ for mode in open openbox; do
 done
 
 # (e) Hides its window on WM_CLOSE and goes on: asked after that, it agrees and ends. Command-Q while
-#     it saves (WM_ENDSESSION) doesn't cut it off. traybox asks on WM_QUERYENDSESSION: Cancel stays.
-start tray; cmdq; wait_until 8 logged 'WM_ENDSESSION 1' || true
+#     it saves (WM_ENDSESSION) doesn't cut it off. That takes 10 s without a window. traybox asks on WM_QUERYENDSESSION: Cancel stays.
+start tray; cmdq; wait_until 15 logged 'WM_ENDSESSION 1' || true
 sleep 0.5; cmdq; sleep 3.7; cmdq
 if wait_until 5 gone && logged saved; then pass "(e) tray: one Command-Q ends it, and it finishes saving: $(messages)"
 else fail "(e) tray: not ended, or cut off while saving"; fi
 finish
-start traybox; cmdq; wait_until 8 dialog || true
-sleep 4; cmdq; sleep 4; cmdq; sleep 1
+start traybox; cmdq; wait_until 15 dialog || true
+sleep 4; cmdq; sleep 7; cmdq; sleep 4; cmdq; sleep 1
 if running && dialog && [[ $(count WM_QUERYENDSESSION) == 1 && $(count answer) == 0 ]]; then pass "(e) traybox: its question stays"
 else fail "(e) traybox: ended, or its question was closed"; fi
 answer 2; sleep 1
@@ -150,10 +150,14 @@ if running && [[ $(count WM_QUERYENDSESSION) == 1 ]]; then pass "(e) traybox: Ca
 else fail "(e) traybox: Cancel didn't keep it running"; fi
 finish
 
-# (f) No window that can be seen: asked at once, it agrees and ends.
-start hidden; cmdq
-if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) hidden: agrees and ends at once"
-else fail "(f) hidden: still running, or got WM_CLOSE"; fi
+# (f) No window that can be seen: asked 10 s after the last one went, or at once if that is over.
+start hidden; cmdq; sleep 6; cmdq; sleep 0.5
+if running && ! logged WM_QUERYENDSESSION && wait_until 6 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) hidden: asked after 10 s, agrees and ends"
+else fail "(f) hidden: ended or asked too early, still running, or got WM_CLOSE"; fi
+finish
+start hidden; sleep 11; cmdq
+if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) hidden for longer: agrees and ends at once"
+else fail "(f) hidden for longer: still running, or got WM_CLOSE"; fi
 finish
 
 # (m) Hides its window on WM_CLOSE and asks in a box the hidden window owns: that stays, also when
@@ -172,9 +176,36 @@ finish
 
 # (o) Asked about the session's end since its window is hidden, but busy; it agrees only once its
 #     question is up: too late, the question stays.
-start twothread; cmdq; wait_until 8 dialog || true; sleep 2
+start twothread; cmdq; wait_until 16 dialog || true; sleep 2
 if running && dialog && logged WM_QUERYENDSESSION && ! logged 'WM_ENDSESSION 1'; then pass "(o) twothread: an agreement after its question came up doesn't end it"
 else fail "(o) twothread: ended with its question up, or it wasn't asked"; fi
+finish
+
+# (p) Other windows don't stand in the way: an owner of 1 x 1 (its window is asked, not destroyed with
+#     it), a disabled window beside the main one, a second window beside a main window that is a dialog
+#     box. A message box or a disabled owner is what makes a question.
+for mode in owned1 overlay; do
+    start $mode; cmdq; sleep 1
+    if running && dialog && [[ $(count WM_CLOSE) == 1 ]]; then pass "(p) $mode: one Command-Q asks about unsaved work"
+    else fail "(p) $mode: one Command-Q didn't ask"; fi
+    finish
+done
+start dialog; cmdq
+if wait_until 3 gone && logged WM_CLOSE && logged end; then pass "(p) dialog: closes by itself"
+else fail "(p) dialog: still open"; fi
+finish
+
+# (q) Busy with a dialog open: no further Command-Q ends it.
+start busybox; wait_until 5 dialog || true; sleep 2
+cmdq; sleep 4; cmdq; sleep 4; cmdq; sleep 1
+if running; then pass "(q) busybox: a dialog protects a busy program too"
+else fail "(q) busybox: ended with its dialog open"; fi
+finish
+
+# (r) Hides its window on WM_CLOSE and saves for 8 s before it ends: not cut off.
+start traysave; cmdq; sleep 4; cmdq
+if wait_until 8 gone && logged saved && logged end; then pass "(r) traysave: finishes saving and ends by itself"
+else fail "(r) traysave: cut off while saving, or still running"; fi
 finish
 
 # (g) Never handles messages: nothing on the first Command-Q, ended by the second.
@@ -208,7 +239,7 @@ for mode in plain tray stubborn; do
     others=$(printf '%s\n' "$helper" "$other"); start $mode EpicGamesLauncher.exe
     cmdq
     [[ $mode != stubborn ]] || { sleep 4; cmdq; }
-    if wait_until 15 gone "$pid" && wait_until 5 gone "$helper" && running "$other"; then pass "(i) the launcher ($mode) takes its helper along, not another program"
+    if wait_until 20 gone "$pid" && wait_until 5 gone "$helper" && running "$other"; then pass "(i) the launcher ($mode) takes its helper along, not another program"
     else fail "(i) the launcher ($mode): launcher $(gone && echo gone || echo runs), helper $(gone "$helper" && echo gone || echo runs), other $(gone "$other" && echo gone || echo runs)"; fi
     for pid in "$pid" "$helper" "$other"; do finish; done
 done

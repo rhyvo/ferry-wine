@@ -258,13 +258,16 @@ for bits in 64 32; do
         where=$(pn where "$pid" || true)
         [[ "$where" == Downloads ]] && pass "$what: no start folder given: the Mac's Downloads folder" || fail "$what: starts in \"$where\", not Downloads"
         # the user switches to another app: the panel doesn't float over it, nor come forward; back
-        # in the program, it is in front again (only Finder is brought forward, nothing clicked)
+        # in the program, it is in front again (the other app is the test's own, nothing is clicked)
         panel_level() { pn windows "$pid" | awk '$4 != 640 && $5 > 100 {print $1; exit}'; }
-        open -a Finder; sleep 2
+        "$tools/panels" other & other=$!   # not through pn: $! must be the app
+        other_app_front() { mb front "$other"; sleep 0.5; [[ "$(pn frontmost)" == "$other" ]]; }
+        wait_until 10 other_app_front || true; sleep 2
         level=$(panel_level)
         if [[ "$level" == 0 && "$(pn frontmost)" != "$pid" ]]; then pass "$what: another app in front: the panel at the normal level, not brought forward"
         else fail "$what: another app in front: the panel's level is \"$level\", frontmost $(pn frontmost) (program $pid)"; fi
         mb front "$pid" || true; sleep 2
+        kill "$other" 2>/dev/null || true
         level=$(panel_level)
         if [[ -n "$level" ]] && (( level >= 8 )); then pass "$what: the program in front again: the panel in front (level $level)"
         else fail "$what: the program in front again: the panel's level is \"$level\""; fi

@@ -15,6 +15,17 @@ func fail(_ message: String) -> Never {
     exit(2)
 }
 
+// The process whose window a click at that point would go to, as the window server decides it (it skips
+// see-through windows that take no clicks, such as Notification Center's over the whole screen).
+func windowOwner(at point: CGPoint) -> (pid: Int, name: String)? {
+    _ = NSApplication.shared
+    let height = CGDisplayBounds(CGMainDisplayID()).height
+    let number = NSWindow.windowNumber(at: NSPoint(x: point.x, y: height - point.y), belowWindowWithWindowNumber: 0)
+    let info = (CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(number)) as? [[String: Any]])?.first
+    guard let pid = info?[kCGWindowOwnerPID as String] as? Int else { return nil }
+    return (pid, info?[kCGWindowOwnerName as String] as? String ?? "")
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 switch (args.first ?? "", args.count) {
 case ("screen", 1):
@@ -34,17 +45,12 @@ case ("idle", 1):
 case ("click", 4):
     guard let x = Double(args[2]), let y = Double(args[3]) else { fail("bad position") }
     let p = CGPoint(x: x, y: y), before = CGEvent(source: nil)!.location
-    let cursor = Int(CGWindowLevelForKey(.cursorWindow))
     // Looked up again just before the button goes down: nothing else may ever be clicked.
     func requireInFront() {
-        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        let front = list.first {   // front to back
-            ($0[kCGWindowLayer as String] as? Int) != cursor &&
-                CGRect(dictionaryRepresentation: $0[kCGWindowBounds as String] as! CFDictionary)!.contains(p)
-        }
-        guard let owner = front?[kCGWindowOwnerPID as String] as? Int, owner == Int(args[1]) else {
+        let owner = windowOwner(at: p)
+        guard let owner, owner.pid == Int(args[1]) else {
             CGWarpMouseCursorPosition(before)
-            fail("not clicked: the window in front there is \(front?[kCGWindowOwnerName as String] ?? "nothing")'s")
+            fail("not clicked: the window there is \(owner?.name ?? "nobody")'s")
         }
     }
     requireInFront()

@@ -10,31 +10,37 @@ Command-Q is Quit's shortcut now, and Command-Option-Q still works. If a Command
 and Command-Option-Q quits; the key pressed decides, and the menu shows Command-Option-Q.
 
 What Command-Q, the Dock's Quit and a quit Apple event without a reason do (-quitRequested):
-1. The program's windows that can be seen get WM_CLOSE, as from their close buttons, but for those
-   whose owner can be seen too. So a program that asks about unsaved work when it is closed asks. A
-   window without an area, such as the 0 x 0 owner of some programs' main window, can't be seen. If
-   all are disabled and there is no dialog, the program is busy (it may be saving): nothing is sent.
+1. The program's windows get WM_CLOSE, as from their close buttons: the enabled ones that can be seen,
+   but for those whose owner can be seen too. So a program that asks about unsaved work when it is
+   closed asks. A window that is off the screens, see-through or a few pixels large, such as the owner
+   of some programs' main window, doesn't count beside one that isn't.
 2. If the program shows a window or a Mac file panel after that, the quit is over. Nothing more
    happens by itself, and the next Command-Q is a first one. If a dialog was open before, nothing is
-   closed: it is brought forward. A dialog is an enabled window while another one, or its own hidden
-   owner, is disabled.
+   closed: it is brought forward. A dialog is an enabled window whose owner, hidden or not, is
+   disabled, or a message box.
 3. If no window can be seen any more but the program goes on (a launcher that hides in the tray), it
-   is asked with WM_QUERYENDSESSION 3 seconds after it hid them, or 5 after it destroyed them, and
-   ends if it agrees. A program of which nothing could be seen is asked at once. An agreement that
-   comes after the program showed a window again is too late and counts as a refusal: that window may
-   be its question about unsaved work.
+   is asked with WM_QUERYENDSESSION 10 seconds after the last one went, and ends if it agrees. The same
+   if they went before Command-Q. An agreement that comes after the program showed a window again is
+   too late and counts as a refusal: that window may be its question about unsaved work.
 4. Otherwise (it ignores WM_CLOSE, refuses, or hangs) another Command-Q ends the process, like Force
    Quit. It also works when no thread of the program handles messages.
 
 That other Command-Q counts from 3 seconds after the last step, and until 10 seconds after it if the
 program reacted at all; then it is a first one again. It never counts as a key repeat, while a dialog
-or file panel is open, or while the program handles WM_ENDSESSION, when it may be saving. So:
-- a program that hangs with a dialog open, or in WM_ENDSESSION, needs macOS's own Force Quit;
-- a question a program draws inside its own window (many games) can't be seen from here. Another
-  Command-Q 3 to 10 seconds later ends such a program;
-- a dialog without an owner is recognised by its looks (a dialog box with a modal frame, no minimize
-  button and another window beside it). Another kind that was open for long gets WM_CLOSE like any
-  window, which cancels it.
+or file panel is open (also when the program is busy), while the program has no window and wasn't
+asked yet, or while it handles WM_ENDSESSION, when it may be saving.
+
+Limits:
+- A program that hides or closes its windows and goes on saving in the background for more than 10
+  seconds is cut off if it agrees to WM_QUERYENDSESSION, as DefWindowProc does. It can't be told from
+  a launcher in the tray.
+- A program whose main window is itself a dialog of a disabled, hidden window looks like an open
+  question: Command-Q only brings it forward.
+- A program that hangs with a dialog open, or in WM_ENDSESSION, needs macOS's own Force Quit.
+- A question a program draws inside its own window (many games) can't be seen from here. Another
+  Command-Q 3 to 10 seconds later ends such a program.
+- A question in a window of its own kind, whose owner isn't disabled, gets WM_CLOSE like any window if
+  it was open for longer, which cancels it.
 
 Logging out, restarting and shutting down give the quit event a reason. They stay as in Wine: one
 question, its answer, no WM_CLOSE and no ended process.
@@ -45,10 +51,10 @@ helpers are only asked, as before.
 Tested by tests/quit.sh.
 ---
 diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
-index ced23c3..04713ef 100644
+index ced23c3..d49eedc 100644
 --- a/dlls/winemac.drv/cocoa_app.h
 +++ b/dlls/winemac.drv/cocoa_app.h
-@@ -96,6 +96,18 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+@@ -96,6 +96,19 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
      BOOL beenActive;
      BOOL terminatingDueToExternalRequest;
  
@@ -57,7 +63,8 @@ index ced23c3..04713ef 100644
 +    int quitPhase;                      /* of Command-Q, see -quitRequested */
 +    NSTimeInterval quitRequestTime;
 +    NSTimeInterval quitClosedTime;      /* when the windows were sent WM_CLOSE; 0: not yet */
-+    NSTimeInterval quitGoneTime;        /* since when none of them shows; 0: one does */
++    NSTimeInterval quitGoneTime;        /* since when no window can be seen; 0: one can */
++    NSTimeInterval lastWindowHideTime;  /* when a window was last hidden or destroyed */
 +    NSTimeInterval quitAskedTime;       /* when the program was asked whether the session may end */
 +    BOOL quitRefused;                   /* and it said no */
 +    NSTimeInterval quitShownTime;       /* when it last showed a window after the request */
@@ -67,7 +74,7 @@ index ced23c3..04713ef 100644
      NSMutableSet* windowsBeingDragged;
  
      NSArray* installedWindowsMenuItems;
-@@ -128,6 +140,9 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
+@@ -128,6 +141,9 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
      - (double) ticksForEventTime:(NSTimeInterval)eventTime;
  
      - (void) windowGotFocus:(WineWindow*)window;
@@ -78,10 +85,10 @@ index ced23c3..04713ef 100644
      - (BOOL) enterMenuLoopForWindow:(WineWindow*)window;
  
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 581c5a0..b1f736b 100644
+index 581c5a0..54f7606 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
-@@ -52,6 +52,22 @@
+@@ -52,6 +52,21 @@
  static NSString* const WineExternalQuitNotificationWineConfigDirKey = @"WineConfigDir";
  static NSString* const WineExternalQuitNotificationWinePrefixKey = @"WinePrefix";
  
@@ -97,14 +104,13 @@ index 581c5a0..b1f736b 100644
 +// Seconds
 +#define QUIT_GRACE_TIME 3       // before another Command-Q can end the process
 +#define QUIT_AGAIN_TIME 10      // after which it is a first one again
-+#define QUIT_HIDDEN_TIME 3      // a program that only hides its windows is asked after this
-+#define QUIT_DESTROYED_TIME 5   // and one that destroyed them, which is likely ending by itself
++#define QUIT_ASK_TIME 10        // without a window, before the program is asked: it may be saving
 +#define QUIT_CHECK_INTERVAL 0.25
 +
  // Posted in-process by winecoreaudio around macOS's microphone permission dialog.
  static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
  static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
-@@ -231,6 +247,8 @@ - (void) dealloc
+@@ -231,6 +246,8 @@ - (void) dealloc
          [editMenuItem release];
          [windowMenuItem release];
          [menuLoopWindow release];
@@ -113,7 +119,7 @@ index 581c5a0..b1f736b 100644
          [eventQueues release];
          [eventQueuesLock release];
          if (requestsManipQueue) dispatch_release(requestsManipQueue);
-@@ -301,8 +319,21 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+@@ -301,8 +318,21 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
                  title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_QUIT_APPNAME), bundleName];
              else
                  title = WineLocalizedString(STRING_MENU_ITEM_QUIT);
@@ -137,7 +143,16 @@ index 581c5a0..b1f736b 100644
              item = [[[NSMenuItem alloc] init] autorelease];
              [item setTitle:WineLocalizedString(STRING_MENU_WINE)];
              [item setSubmenu:submenu];
-@@ -1917,6 +1948,8 @@ - (BOOL) handleEvent:(NSEvent*)anEvent
+@@ -1385,6 +1415,8 @@ - (void) window:(WineWindow*)window isBeingDragged:(BOOL)dragged
+ 
+     - (void) windowWillOrderOut:(WineWindow*)window
+     {
++        lastWindowHideTime = [[NSProcessInfo processInfo] systemUptime];
++
+         if ([windowsBeingDragged containsObject:window])
+         {
+             [self window:window isBeingDragged:NO];
+@@ -1917,6 +1949,8 @@ - (BOOL) handleEvent:(NSEvent*)anEvent
                  [anEvent.window sendEvent:anEvent];
                  ret = TRUE;
              }
@@ -146,7 +161,7 @@ index 581c5a0..b1f736b 100644
          }
          else if (type == NSEventTypeKeyUp)
          {
-@@ -2240,8 +2273,9 @@ - (void) handleExternalQuitRequest:(NSNotification *)notification
+@@ -2240,8 +2274,9 @@ - (void) handleExternalQuitRequest:(NSNotification *)notification
          if (ourPrefix.length && otherPrefix.length && ![ourPrefix isEqualToString:otherPrefix])
              return;
  
@@ -157,7 +172,7 @@ index 581c5a0..b1f736b 100644
      }
  
      /* We are quitting through Cocoa: tell our family. Only for the launchers that need it:
-@@ -2291,7 +2325,243 @@ - (void) handleApplicationShouldTerminateReply:(BOOL)reply
+@@ -2291,7 +2326,230 @@ - (void) handleApplicationShouldTerminateReply:(BOOL)reply
          if (!reply)
              terminatingDueToExternalRequest = NO;
  
@@ -234,22 +249,16 @@ index 581c5a0..b1f736b 100644
 +                        [self bringQuitQuestionForward:window];
 +                }
 +                return;
-+            case QUIT_WINDOWS_NONE:
-+                [self askToQuit];
-+                return;
 +            case QUIT_WINDOWS_OPEN:
 +                quitGoneTime = 0;
 +                if (now - quitClosedTime >= QUIT_AGAIN_TIME) return;
 +                break;
-+            case QUIT_WINDOWS_HIDDEN:
-+            case QUIT_WINDOWS_DESTROYED:
-+                if (!quitGoneTime) quitGoneTime = now;
-+                if (now - quitGoneTime >= (state == QUIT_WINDOWS_HIDDEN ? QUIT_HIDDEN_TIME : QUIT_DESTROYED_TIME))
-+                {
-+                    [self askToQuit];
-+                    return;
-+                }
-+                break;
++            case QUIT_WINDOWS_NONE:
++                // also if they went before this Command-Q, by their close buttons
++                if (!quitGoneTime) quitGoneTime = lastWindowHideTime;
++                if (now - quitGoneTime < QUIT_ASK_TIME) break;
++                [self askToQuit];
++                return;
 +        }
 +
 +        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, QUIT_CHECK_INTERVAL * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
@@ -291,32 +300,25 @@ index 581c5a0..b1f736b 100644
 +        [self postExternalQuitRequest];
 +    }
 +
-+    /* A window that waits for an answer, if there is one: a Mac file panel, an enabled window while
-+       another one is disabled (a modal dialog), or one shown just after a Command-Q. */
++    /* A window that waits for an answer, if there is one: a Mac file panel, a dialog, or one shown just
++       after a Command-Q. This doesn't need the program, which may be busy. */
 +    - (NSWindow*) quitQuestion
 +    {
 +        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime];
 +        BOOL shownLately = quitPhase == QUIT_PHASE_OVER && now - quitShownTime < QUIT_AGAIN_TIME;
-+        NSWindow *enabled = nil, *shown = nil;
-+        BOOL disabled = NO;
++        NSWindow* shown = nil;
 +
 +        for (NSWindow* window in [NSApp windows])
 +        {
 +            WineWindow* wineWindow = (WineWindow*)window;
 +
 +            if ([window isKindOfClass:[NSSavePanel class]] && [window isVisible]) return window;
-+            if (![window isKindOfClass:[WineWindow class]] || wineWindow.noForeground) continue;
++            if (![window isKindOfClass:[WineWindow class]] || wineWindow.disabled || wineWindow.noForeground) continue;
 +            if (![wineWindow wouldBeVisible] && ![window isMiniaturized]) continue;
-+            if (wineWindow.disabled)
-+                disabled = YES;
-+            else
-+            {
-+                // of several, the one the disabled window owns
-+                if (!enabled || ((WineWindow*)window.parentWindow).disabled) enabled = window;
-+                if (shownLately && [quitWindows containsObject:window]) shown = window;
-+            }
++            if (wineWindow.question) return window;
++            if (shownLately && [quitWindows containsObject:window]) shown = window;
 +        }
-+        return shown ? shown : disabled ? enabled : nil;
++        return shown;
 +    }
 +
 +    /* Command-Q, the Dock's Quit or a quit Apple event without a reason: a person quits this program.
@@ -325,9 +327,9 @@ index 581c5a0..b1f736b 100644
 +          asks about unsaved changes does.
 +       2. If it shows a window after that, it asks something: the quit is over, and the next
 +          Command-Q is a first one. Also if a dialog was open already: it is brought forward.
-+       3. If none can be seen any more but it goes on (a launcher that hides in the tray), or none
-+          could from the start, it is asked whether the session may end (WM_QUERYENDSESSION), as
-+          Windows does at logout, and ends if it agrees before it shows a window again.
++       3. If no window can be seen for QUIT_ASK_TIME but it goes on (a launcher that hides in the
++          tray), it is asked whether the session may end (WM_QUERYENDSESSION), as Windows does at
++          logout, and ends if it agrees before it shows a window again.
 +       4. If its windows stay and it shows nothing new, or it refuses or doesn't answer, another
 +          Command-Q ends the process, like Force Quit.
 +
@@ -364,7 +366,7 @@ index 581c5a0..b1f736b 100644
 +        if (quitPhase == QUIT_PHASE_CLOSING)
 +        {
 +            // Its windows are gone: it is asked soon, unless no thread handles that any more.
-+            if (quitGoneTime && now - quitGoneTime < QUIT_AGAIN_TIME) return;
++            if (quitGoneTime && now - quitGoneTime < QUIT_ASK_TIME + QUIT_GRACE_TIME) return;
 +            since = quitGoneTime ? quitGoneTime : quitClosedTime ? quitClosedTime : quitRequestTime;
 +            answered = quitClosedTime && !quitGoneTime;
 +        }
@@ -402,7 +404,7 @@ index 581c5a0..b1f736b 100644
      }
  
      static BOOL InputSourceShouldBeIgnored(TISInputSourceRef inputSource)
-@@ -2539,42 +2809,50 @@ - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)send
+@@ -2539,42 +2797,50 @@ - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)send
      {
          NSApplicationTerminateReply ret = NSTerminateNow;
          NSAppleEventManager* m = [NSAppleEventManager sharedAppleEventManager];
@@ -472,7 +474,7 @@ index 581c5a0..b1f736b 100644
          return ret;
      }
  
-@@ -2873,6 +3151,33 @@ void macdrv_quit_reply(int reply)
+@@ -2873,6 +3139,33 @@ void macdrv_quit_reply(int reply)
      });
  }
  
@@ -519,18 +521,29 @@ index 3325612..feef416 100644
          @catch (NSException *e)
          {
 diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
-index 4eccfc8..2d354c7 100644
+index 4eccfc8..0f77d51 100644
 --- a/dlls/winemac.drv/cocoa_window.h
 +++ b/dlls/winemac.drv/cocoa_window.h
-@@ -88,6 +88,7 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+@@ -29,6 +29,7 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ {
+     BOOL disabled;
+     BOOL noForeground;
++    BOOL question;
+     BOOL preventsAppActivation;
+     BOOL floating;
+     BOOL resizable;
+@@ -86,8 +87,10 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+ @property (retain, readonly, nonatomic) WineEventQueue* queue;
+ @property (readonly, nonatomic) BOOL disabled;
  @property (readonly, nonatomic) BOOL noForeground;
++@property (readonly, nonatomic) BOOL question;  /* a dialog that waits for an answer */
  @property (readonly, nonatomic) BOOL preventsAppActivation;
  @property (readonly, nonatomic) BOOL floating;
 +@property (readonly, nonatomic) BOOL closing;
  @property (readonly, getter=isFullscreen, nonatomic) BOOL fullscreen;
  @property (readonly, getter=isFakingClose, nonatomic) BOOL fakingClose;
  @property (readonly, nonatomic) NSRect wine_fractionalFrame;
-@@ -99,6 +100,7 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+@@ -99,6 +102,7 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
     shaped, or has a child window that meets those criteria. */
  @property (readonly, nonatomic) BOOL presentsVisibleContent;
  
@@ -539,10 +552,35 @@ index 4eccfc8..2d354c7 100644
      - (void) updateFullscreen;
  
 diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
-index 75375eb..48692a1 100644
+index 75375eb..f0f74be 100644
 --- a/dlls/winemac.drv/cocoa_window.m
 +++ b/dlls/winemac.drv/cocoa_window.m
-@@ -1784,6 +1784,9 @@ - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)a
+@@ -378,6 +378,7 @@ @interface WineWindow () <NSMenuDelegate>
+ 
+ @property (readwrite, nonatomic) BOOL disabled;
+ @property (readwrite, nonatomic) BOOL noForeground;
++@property (readwrite, nonatomic) BOOL question;
+ @property (readwrite, nonatomic) BOOL preventsAppActivation;
+ @property (readwrite, nonatomic) BOOL floating;
+ @property (readwrite, nonatomic) BOOL drawnSinceShown;
+@@ -961,7 +962,7 @@ @implementation WineWindow
+ 
+     static WineWindow* causing_becomeKeyWindow;
+ 
+-    @synthesize disabled, noForeground, preventsAppActivation, floating, fullscreen, fakingClose, closing, latentParentWindow, hwnd, queue;
++    @synthesize disabled, noForeground, question, preventsAppActivation, floating, fullscreen, fakingClose, closing, latentParentWindow, hwnd, queue;
+     @synthesize drawnSinceShown;
+     @synthesize shapeChangedSinceLastDraw;
+     @synthesize usePerPixelAlpha;
+@@ -1254,6 +1255,7 @@ - (void) setMacDrvState:(const struct macdrv_window_state*)state
+ 
+         self.disabled = state->disabled;
+         self.noForeground = state->no_foreground;
++        self.question = state->question;
+ 
+         if (self.floating != state->floating)
+         {
+@@ -1784,6 +1786,9 @@ - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)a
  
              [NSAnimationContext endGrouping];
  
@@ -552,7 +590,7 @@ index 75375eb..48692a1 100644
              /* Cocoa may adjust the frame when the window is ordered onto the screen.
                 Generate a frame-changed event just in case.  The back end will ignore
                 it if nothing actually changed. */
-@@ -3378,6 +3381,7 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
+@@ -3378,6 +3383,7 @@ void macdrv_destroy_cocoa_window(WineWindow *window)
          [window doOrderOut];
          [window close];
          [[WineApplicationController sharedController] updateWindowsMenus];
@@ -591,7 +629,7 @@ index b2abebd..5d08c68 100644
              for (i = 0; i < qi->count; i++)
              {
 diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
-index 4989e8c..76c472d 100644
+index 4989e8c..575d831 100644
 --- a/dlls/winemac.drv/macdrv_cocoa.h
 +++ b/dlls/winemac.drv/macdrv_cocoa.h
 @@ -214,6 +214,8 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
@@ -603,7 +641,7 @@ index 4989e8c..76c472d 100644
  extern bool macdrv_using_input_method(void);
  extern void macdrv_set_mouse_capture_window(WineWindow *window);
  extern void macdrv_set_cocoa_retina_mode(bool new_mode);
-@@ -312,6 +314,18 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+@@ -312,6 +314,16 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
      QUIT_REASON_LOGOUT,
      QUIT_REASON_RESTART,
      QUIT_REASON_SHUTDOWN,
@@ -614,14 +652,20 @@ index 4989e8c..76c472d 100644
 +
 +/* What those steps found (macdrv_quit_windows_state) */
 +enum {
-+    QUIT_WINDOWS_NONE,       /* no window that can be seen */
++    QUIT_WINDOWS_NONE,       /* no window can be seen */
 +    QUIT_WINDOWS_QUESTION,   /* a dialog waits for an answer: nothing was closed */
-+    QUIT_WINDOWS_OPEN,       /* sent WM_CLOSE, or busy (disabled); a window can still be seen */
-+    QUIT_WINDOWS_HIDDEN,     /* none can be seen any more, at least one still exists */
-+    QUIT_WINDOWS_DESTROYED,  /* none exists any more */
++    QUIT_WINDOWS_OPEN,       /* a window can be seen; the enabled ones were sent WM_CLOSE */
  };
  
  typedef uint64_t macdrv_event_mask;
+@@ -519,6 +531,7 @@ extern void macdrv_post_request_event(WineEventQueue *queue, void *hwnd, unsigne
+     unsigned int    minimized:1;
+     unsigned int    minimized_valid:1;
+     unsigned int    maximized:1;
++    unsigned int    question:1;     /* a dialog that waits for an answer */
+ };
+ 
+ struct window_surface;
 diff --git a/dlls/winemac.drv/macdrv_main.c b/dlls/winemac.drv/macdrv_main.c
 index 7bdccaf..3dec72a 100644
 --- a/dlls/winemac.drv/macdrv_main.c
@@ -657,38 +701,73 @@ index 10ca50f..1f5d473 100644
  
  /* macdrv_request params (include/wine/macdrv_request.h); the same layout in 32- and 64-bit code */
 diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
-index 6389734..e45901c 100644
+index 6389734..c0f0f29 100644
 --- a/dlls/winemac.drv/window.c
 +++ b/dlls/winemac.drv/window.c
-@@ -2196,6 +2196,155 @@ void macdrv_reassert_window_position(HWND hwnd)
+@@ -109,6 +109,25 @@ static inline BOOL can_window_become_foreground(HWND hwnd)
  }
  
  
-+/* The windows Command-Q sent WM_CLOSE. The events that use them can come to any thread. */
-+static pthread_mutex_t quit_windows_mutex = PTHREAD_MUTEX_INITIALIZER;
-+static HWND *quit_windows;
-+static unsigned int quit_window_count;
-+
-+/* Whether the person can see this window. Not if it has no area, such as the visible 0 x 0 window that
-+   owns the main window of some programs. */
-+static BOOL is_window_seen(HWND hwnd)
++/***********************************************************************
++ *              is_question
++ *
++ * Whether a window is a dialog that waits for an answer: it is enabled and its owner, or an owner's
++ * owner, isn't (a modal dialog), or it is a message box, which has this style also without an owner.
++ */
++static BOOL is_question(HWND hwnd)
 +{
-+    RECT rect;
++    DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
++    HWND owner = hwnd;
 +
-+    return (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_VISIBLE) &&
-+           NtUserGetWindowRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI)) && !IsRectEmpty(&rect);
++    if (style & WS_DISABLED) return FALSE;
++    while ((owner = NtUserGetWindowRelative(owner, GW_OWNER)))
++        if (NtUserGetWindowLongW(owner, GWL_STYLE) & WS_DISABLED) return TRUE;
++    return (style & DS_NOIDLEMSG) && (style & DS_MODALFRAME) &&
++           NtUserGetClassLongW(hwnd, GCW_ATOM) == (ULONG_PTR)WC_DIALOG;
 +}
 +
-+/* The program's top-level windows that can be seen, front to back. The caller frees them. NULL if
-+   they can't be told. */
++
+ /***********************************************************************
+  *              get_cocoa_window_state
+  */
+@@ -128,6 +147,7 @@ static void get_cocoa_window_state(struct macdrv_win_data *data,
+     state->minimized = (style & WS_MINIMIZE) != 0;
+     state->minimized_valid = state->minimized != data->minimized;
+     state->maximized = (style & WS_MAXIMIZE) != 0;
++    state->question = is_question(data->hwnd);
+ }
+ 
+ 
+@@ -2196,6 +2216,128 @@ void macdrv_reassert_window_position(HWND hwnd)
+ }
+ 
+ 
++/* Whether a window is really on a screen: not one kept off it, see-through or next to nothing, such
++   as the window that owns the main window of some programs to keep it off the taskbar. */
++static BOOL is_window_on_screen(HWND hwnd)
++{
++    DWORD flags;
++    BYTE alpha;
++    RECT rect;
++
++    if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_MINIMIZE) return TRUE;
++    if (NtUserGetLayeredWindowAttributes(hwnd, NULL, &alpha, &flags) && (flags & LWA_ALPHA) && !alpha) return FALSE;
++    return NtUserGetWindowRect(hwnd, &rect, NtUserGetWinMonitorDpi(hwnd, MDT_RAW_DPI)) &&
++           rect.right - rect.left > 8 && rect.bottom - rect.top > 8 &&
++           NtUserMonitorFromWindow(hwnd, MONITOR_DEFAULTTONULL);
++}
++
++/* The program's windows for Command-Q, front to back: the visible top-level ones that are on a screen,
++   or if none is, all visible ones with an area. The caller frees them. NULL if they can't be told. */
 +static HWND *get_seen_windows(unsigned int *seen)
 +{
 +    ULONG count = 256, i;
 +    HWND *list = NULL;
 +    NTSTATUS status;
++    unsigned int on_screen = 0;
 +    DWORD pid;
++    RECT rect;
 +
-+    *seen = 0;
 +    do
 +    {
 +        free(list);
@@ -701,122 +780,94 @@ index 6389734..e45901c 100644
 +        return NULL;
 +    }
 +
-+    for (i = 0; i < count; i++)
++    for (i = *seen = 0; i < count; i++)
 +    {
 +        if (!list[i] || list[i] == (HWND)1) continue;
 +        if (!NtUserGetWindowThread(list[i], &pid) || pid != GetCurrentProcessId()) continue;
-+        if (is_window_seen(list[i])) list[(*seen)++] = list[i];
++        if (!(NtUserGetWindowLongW(list[i], GWL_STYLE) & WS_VISIBLE)) continue;
++        if (!NtUserGetWindowRect(list[i], &rect, NtUserGetWinMonitorDpi(list[i], MDT_RAW_DPI)) || IsRectEmpty(&rect)) continue;
++        if (is_window_on_screen(list[i])) on_screen++;
++        list[(*seen)++] = list[i];
++    }
++    if (on_screen)
++    {
++        for (i = count = 0; i < *seen; i++)
++            if (is_window_on_screen(list[i])) list[count++] = list[i];
++        *seen = count;
 +    }
 +    return list;
-+}
-+
-+/* A modal dialog without an owner, such as MessageBox(NULL, ...): nothing says it is modal, so go by
-+   its looks. */
-+static BOOL looks_like_question(HWND hwnd)
-+{
-+    DWORD style = NtUserGetWindowLongW(hwnd, GWL_STYLE);
-+
-+    return NtUserGetClassLongW(hwnd, GCW_ATOM) == (ULONG_PTR)WC_DIALOG &&
-+           (style & DS_MODALFRAME) && !(style & WS_MINIMIZEBOX);
 +}
 +
 +
 +/***********************************************************************
 + *              close_process_windows
 + *
-+ * The first step of Command-Q: posts WM_CLOSE to the program's windows that can be seen, but for
-+ * those whose owner can be seen too. The state is QUIT_WINDOWS_NONE only if none can be seen at all.
-+ *
-+ * Nothing is closed if one of them is a question that is to be answered first: an enabled window
-+ * while another one, or its own hidden owner, is disabled (a modal dialog), or one of several that
-+ * looks like a modal dialog. Nor if all are disabled: the program is busy.
++ * The first step of Command-Q: posts WM_CLOSE to the program's enabled windows, but for those whose
++ * owner is there too. If one of them is a question, nothing is closed: that is to be answered first.
 + */
 +static void close_process_windows(void)
 +{
-+    unsigned int count, i, main_windows = 0;
-+    HWND *list = get_seen_windows(&count), enabled = 0, popup = 0, question = 0;
-+    BOOL disabled = FALSE;
++    unsigned int count, i, j, closing = 0;
++    HWND *list = get_seen_windows(&count), *to_close;
 +
 +    if (!list) return;
-+
 +    for (i = 0; i < count; i++)
 +    {
-+        HWND hwnd = list[i], owner = hwnd;
-+        BOOL owner_disabled = FALSE;
-+
-+        if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED)
-+        {
-+            HWND last = NtUserGetWindowRelative(hwnd, GW_ENABLEDPOPUP);
-+
-+            disabled = TRUE;
-+            if (last && last != hwnd && is_window_seen(last) && !popup) popup = last;
-+        }
-+        else if (!enabled) enabled = hwnd;
-+
-+        while ((owner = NtUserGetWindowRelative(owner, GW_OWNER)) && !is_window_seen(owner))
-+            if (NtUserGetWindowLongW(owner, GWL_STYLE) & WS_DISABLED) owner_disabled = TRUE;
-+        if (owner) continue;
-+
-+        list[main_windows++] = hwnd;
-+        if (NtUserGetWindowLongW(hwnd, GWL_STYLE) & WS_DISABLED) continue;
-+        if (!question && (owner_disabled || (looks_like_question(hwnd) && count > 1))) question = hwnd;
-+    }
-+    if (disabled && enabled) question = popup ? popup : enabled;
-+
-+    if (question)
-+    {
-+        TRACE("%p is to be answered first\n", question);
++        if (!is_question(list[i])) continue;
++        TRACE("%p is to be answered first\n", list[i]);
++        macdrv_quit_windows_state(QUIT_WINDOWS_QUESTION, list[i]);
 +        free(list);
-+        macdrv_quit_windows_state(QUIT_WINDOWS_QUESTION, question);
 +        return;
 +    }
 +
-+    pthread_mutex_lock(&quit_windows_mutex);
-+    free(quit_windows);
-+    quit_windows = list;
-+    quit_window_count = main_windows;
-+    pthread_mutex_unlock(&quit_windows_mutex);
++    if ((to_close = malloc((count + 1) * sizeof(*to_close))))
++    {
++        for (i = 0; i < count; i++)
++        {
++            HWND owner = list[i];
++
++            if (NtUserGetWindowLongW(owner, GWL_STYLE) & WS_DISABLED) continue;
++            while ((owner = NtUserGetWindowRelative(owner, GW_OWNER)))
++            {
++                for (j = 0; j < count && list[j] != owner; j++) {}
++                if (j < count) break;
++            }
++            if (!owner) to_close[closing++] = list[i];
++        }
++    }
 +
 +    /* Before the messages: a window the program shows because of them has to come after this. */
 +    macdrv_quit_windows_state(count ? QUIT_WINDOWS_OPEN : QUIT_WINDOWS_NONE, NULL);
-+    if (disabled) return;
-+
-+    pthread_mutex_lock(&quit_windows_mutex);
-+    for (i = 0; i < quit_window_count; i++)
++    for (i = 0; i < closing; i++)
 +    {
-+        TRACE("posting WM_CLOSE to win %p\n", quit_windows[i]);
-+        NtUserPostMessage(quit_windows[i], WM_CLOSE, 0, 0);
++        TRACE("posting WM_CLOSE to win %p\n", to_close[i]);
++        NtUserPostMessage(to_close[i], WM_CLOSE, 0, 0);
 +    }
-+    pthread_mutex_unlock(&quit_windows_mutex);
++    free(to_close);
++    free(list);
 +}
 +
 +
 +/***********************************************************************
-+ *              check_closed_windows
++ *              check_process_windows
 + *
-+ * What became of them. As long as any window can be seen, the program isn't asked whether the session
-+ * may end.
++ * Whether any window can still be seen after that.
 + */
-+static void check_closed_windows(void)
++static void check_process_windows(void)
 +{
-+    int state = QUIT_WINDOWS_DESTROYED;
-+    unsigned int i, seen;
++    unsigned int seen;
 +    HWND *list = get_seen_windows(&seen);
 +
 +    if (!list) return;
 +    free(list);
-+    pthread_mutex_lock(&quit_windows_mutex);
-+    for (i = 0; i < quit_window_count; i++)
-+        if (NtUserIsWindow(quit_windows[i])) state = QUIT_WINDOWS_HIDDEN;
-+    pthread_mutex_unlock(&quit_windows_mutex);
-+    macdrv_quit_windows_state(seen ? QUIT_WINDOWS_OPEN : state, NULL);
++    macdrv_quit_windows_state(seen ? QUIT_WINDOWS_OPEN : QUIT_WINDOWS_NONE, NULL);
 +}
 +
 +
  /***********************************************************************
   *              macdrv_app_quit_requested
   *
-@@ -2209,6 +2358,16 @@ void macdrv_app_quit_requested(const macdrv_event *event)
+@@ -2209,6 +2351,16 @@ void macdrv_app_quit_requested(const macdrv_event *event)
  
      TRACE("reason %d\n", event->app_quit_requested.reason);
  
@@ -827,7 +878,7 @@ index 6389734..e45901c 100644
 +    }
 +    if (event->app_quit_requested.reason == QUIT_REASON_CHECK)
 +    {
-+        check_closed_windows();
++        check_process_windows();
 +        return;
 +    }
      if (event->app_quit_requested.reason == QUIT_REASON_LOGOUT)
