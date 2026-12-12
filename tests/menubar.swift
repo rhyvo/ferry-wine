@@ -14,9 +14,13 @@
 //                                           (a separator is a line with an empty title, disabled;
 //                                           the search field macOS adds to a Help menu is left out)
 //   menubar.swift press <pid> <menu> [<submenu>…] <item>   chooses that item
-//   menubar.swift key <pid> <keycode> [cmd|cmd-opt|cmd-repeat]   sends that key (a Mac virtual key
-//                                           code) to the app; cmd-repeat: as a held key repeating
-//   menubar.swift quit <pid>                asks the app to quit as the Dock does (a quit Apple event)
+//   menubar.swift key <pid> <keycode> [cmd|rcmd|cmd-opt|cmd-repeat]   sends that key (a Mac virtual
+//                                           key code) to the app, with the left Command key, the right
+//                                           one, Command-Option, or as a held key repeating
+//   menubar.swift quit <pid> [<reason>]     asks the app to quit as the Dock does (a quit Apple event),
+//                                           or with a reason (logo, rlgo, rrst, rsdn, rest, shut). That
+//                                           needs permission to send it Apple events: it never asks
+//                                           for it, and exits 3 without
 import AppKit
 import ApplicationServices
 
@@ -132,13 +136,28 @@ case ("items", 3):
 case ("quit", 2):
     guard let p = pid_t(args[1]), let a = NSRunningApplication(processIdentifier: p) else { fail("no app \(args[1])") }
     exit(a.terminate() ? 0 : 1)
+case ("quit", 3):
+    func code(_ s: String) -> OSType { s.utf8.reduce(0) { $0 << 8 | OSType($1) } }
+    let event = NSAppleEventDescriptor(eventClass: code("aevt"), eventID: code("quit"),
+                                       targetDescriptor: NSAppleEventDescriptor(processIdentifier: pid_t(args[1])!),
+                                       returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+    event.setAttribute(NSAppleEventDescriptor(enumCode: code(args[2])), forKeyword: code("why?"))
+    let status = AESendMessage(event.aeDesc, nil, AESendMode(kAENoReply) | 0x00020000 /* kAEDoNotPromptForUserConsent */, 0)
+    if status != noErr { FileHandle.standardError.write("AESendMessage: \(status)\n".data(using: .utf8)!) }
+    exit(status == noErr ? 0 : 3)
 case ("key", 3...4):
     guard let p = pid_t(args[1]), let code = CGKeyCode(args[2]) else { fail("bad pid or key code") }
     let source = CGEventSource(stateID: .hidSystemState)
     let modifiers = args.count > 3 ? args[3] : ""
     for down in [true, false] {   // Wine drops a function key released at once: hold it a moment
         let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!
-        if modifiers.hasPrefix("cmd") { event.flags = modifiers == "cmd-opt" ? [.maskCommand, .maskAlternate] : .maskCommand }
+        // with the bits that tell the left keys from the right ones (NX_DEVICELCMDKEYMASK...)
+        switch modifiers {
+        case "cmd", "cmd-repeat": event.flags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x8)
+        case "rcmd": event.flags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | 0x10)
+        case "cmd-opt": event.flags = CGEventFlags(rawValue: CGEventFlags.maskCommand.rawValue | CGEventFlags.maskAlternate.rawValue | 0x28)
+        default: break
+        }
         if modifiers == "cmd-repeat" && down { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
         event.postToPid(p)
         usleep(50_000)
@@ -148,5 +167,5 @@ case ("press", 4...):
     guard let item = items.first(where: { title($0) == args.last! }) else { fail("no item \(args.last!)") }
     exit(AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? 0 : 1)
 default:
-    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | key <pid> <keycode> [cmd|cmd-opt|cmd-repeat] | quit <pid>")
+    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | key <pid> <keycode> [cmd|rcmd|cmd-opt|cmd-repeat] | quit <pid> [<reason>]")
 }

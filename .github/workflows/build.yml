@@ -165,7 +165,7 @@ jobs:
           # tests/menubar.sh is manual (it needs a display and Accessibility); this only checks menutest.c builds.
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
           # tests/quit.sh is manual too: quittest.c builds.
-          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/quittest.exe" tests/programs/quittest.c
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/quittest.exe" tests/programs/quittest.c -lcomdlg32
           # tests/fullscreen.sh is manual too: fstest.c builds.
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/fstest.exe" tests/programs/fstest.c -lgdi32
           # tests/notify.sh is manual too (a display, Accessibility, notification permission): balloontest.c builds.

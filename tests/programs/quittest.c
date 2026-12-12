@@ -1,18 +1,27 @@
 /* quittest.exe <mode> <log file>: a Win32 GUI program for tests/quit.sh (patch 0027). Its window is
- * "Ferry quit test"; it appends WM_QUERYENDSESSION, WM_ENDSESSION <wParam>, WM_CLOSE and WM_DESTROY
- * to the log file, one per line, "shown" once its window is up, "asking" and "answer <button>" around a
- * question, and "end" when it ends by itself. The modes:
- *   agree     agrees to WM_QUERYENDSESSION
- *   refuse    refuses it, closes on WM_CLOSE
- *   save      refuses it, asks "Save changes?" on WM_CLOSE (Cancel stays open, any other answer closes)
- *   ask       asks "Save changes?" on WM_QUERYENDSESSION itself (Cancel refuses)
- *   stubborn  refuses it and ignores WM_CLOSE
- *   silent    agrees, but a hidden window of another, hung thread never answers; closes on WM_CLOSE
+ * "Ferry quit test"; it appends WM_QUERYENDSESSION, WM_ENDSESSION <wParam>, WM_CLOSE, WM_DESTROY and
+ * "key Q ctrl|alt" to the log file, one per line, "shown" once its window is up, "asking" and
+ * "answer <button>" around a question, and "end" when it ends by itself. Unless the mode says so, it
+ * agrees to WM_QUERYENDSESSION and closes on WM_CLOSE, as DefWindowProc does. The modes:
+ *   plain     just that
+ *   edit      asks "Save changes?" on WM_CLOSE only (Cancel stays open, any other answer closes)
+ *   late      the same, but the question comes 2 seconds after WM_CLOSE
+ *   box       the same as edit, in a message box without an owner
+ *   panel     the same as edit, with a Save dialog (a Mac panel with FERRY_MAC_PANELS=on)
+ *   open      has an owned question open before anything is asked
+ *   openbox   has a message box without an owner open before anything is asked
+ *   tray      hides its window on WM_CLOSE and goes on; takes 5 s to save on WM_ENDSESSION, then
+ *             logs "saved"
+ *   traybox   the same, but asks on WM_QUERYENDSESSION, in a message box without an owner
+ *   traylate  hides its window on WM_CLOSE and asks 2 seconds later
+ *   noclose   a window without a working close button (CS_NOCLOSE)
+ *   stubborn  refuses WM_QUERYENDSESSION and ignores WM_CLOSE
  *   hang      stops handling messages a second after its window shows
  *   answer    no window of its own: presses the button of the open question whose id is the third
  *             argument (2: Cancel, 6: Yes)
- * Build: x86_64-w64-mingw32-gcc -O2 -mwindows -o quittest.exe tests/programs/quittest.c */
+ * Build: x86_64-w64-mingw32-gcc -O2 -mwindows -o quittest.exe tests/programs/quittest.c -lcomdlg32 */
 #include <windows.h>
+#include <commdlg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,25 +48,52 @@ static BOOL ask_save(HWND hwnd)
     return answer != IDCANCEL;
 }
 
+static BOOL save_panel(HWND hwnd)
+{
+    char file[MAX_PATH] = "quit.txt";
+    OPENFILENAMEA ofn = { .lStructSize = sizeof(ofn), .hwndOwner = hwnd, .lpstrFile = file, .nMaxFile = sizeof(file) };
+    BOOL ret;
+
+    log_line("asking", -1);
+    ret = GetSaveFileNameA(&ofn);
+    log_line("answer", ret);
+    return ret;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
     {
     case WM_QUERYENDSESSION:
         log_line("WM_QUERYENDSESSION", -1);
-        if (is("refuse") || is("save") || is("stubborn")) return FALSE;
-        if (is("ask")) return ask_save(hwnd);
+        if (is("stubborn")) return FALSE;
+        if (is("traybox")) return ask_save(NULL);
         return TRUE;
     case WM_ENDSESSION:
         log_line("WM_ENDSESSION", wp);
+        if (wp && is("tray")) { Sleep(5000); log_line("saved", -1); }
         return 0;
     case WM_CLOSE:
         log_line("WM_CLOSE", -1);
         if (is("stubborn")) return 0;
-        if (is("save") && !ask_save(hwnd)) return 0;
+        if (is("edit") && !ask_save(hwnd)) return 0;
+        if (is("box") && !ask_save(NULL)) return 0;
+        if (is("panel") && !save_panel(hwnd)) return 0;
+        if (is("late")) { SetTimer(hwnd, 2, 2000, NULL); return 0; }
+        if (is("tray") || is("traybox")) { ShowWindow(hwnd, SW_HIDE); return 0; }
+        if (is("traylate")) { ShowWindow(hwnd, SW_HIDE); SetTimer(hwnd, 2, 2000, NULL); return 0; }
+        break;
+    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if (wp == 'Q') log_line(GetKeyState(VK_CONTROL) < 0 ? "key Q ctrl" : GetKeyState(VK_MENU) < 0 ? "key Q alt" : "key Q", -1);
         break;
     case WM_TIMER:
+        KillTimer(hwnd, wp);
         if (is("hang")) { log_line("hung", -1); Sleep(INFINITE); }
+        if (is("open")) ask_save(hwnd);
+        if (is("openbox")) ask_save(NULL);
+        if (is("late") && ask_save(hwnd)) DestroyWindow(hwnd);
+        if (is("traylate") && ask_save(NULL)) DestroyWindow(hwnd);
         break;
     case WM_DESTROY:
         log_line("WM_DESTROY", -1);
@@ -65,14 +101,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
     }
     return DefWindowProcA(hwnd, msg, wp, lp);
-}
-
-static DWORD WINAPI hung_thread(void *arg)
-{
-    CreateWindowA("static", "hung", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
-    SetEvent(arg);
-    Sleep(INFINITE);
-    return 0;
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
@@ -92,18 +120,13 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 
     wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
     wc.hCursor = LoadCursorA(0, (LPCSTR)IDC_ARROW);
+    if (is("noclose")) wc.style = CS_NOCLOSE;
     RegisterClassA(&wc);
-    if (is("silent"))
-    {
-        HANDLE ready = CreateEventA(NULL, TRUE, FALSE, NULL);
-        CloseHandle(CreateThread(NULL, 0, hung_thread, ready, 0, NULL));
-        WaitForSingleObject(ready, INFINITE);
-    }
     hwnd = CreateWindowA("ferry_quittest", "Ferry quit test", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
                          200, 200, 400, 300, 0, 0, inst, 0);
     SetForegroundWindow(hwnd);
     log_line("shown", -1);
-    if (is("hang")) SetTimer(hwnd, 1, 1000, NULL);
+    if (is("hang") || is("open") || is("openbox")) SetTimer(hwnd, 1, 1000, NULL);
     while (GetMessageA(&msg, 0, 0, 0) > 0)
     {
         TranslateMessage(&msg);

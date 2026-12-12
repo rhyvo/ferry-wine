@@ -76,7 +76,7 @@ tests/smoke.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/vkc
 tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o /tmp/menutest.exe tests/programs/menutest.c
 tests/menubar.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/menutest.exe
-~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/quittest.exe tests/programs/quittest.c
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/quittest.exe tests/programs/quittest.c -lcomdlg32
 tests/quit.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/quittest.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/fstest.exe tests/programs/fstest.c -lgdi32
 tests/fullscreen.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/fstest.exe

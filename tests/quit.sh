@@ -5,7 +5,7 @@
 #
 # Usage: tests/quit.sh <ferry-wine-*.tar.xz | unpacked folder> <quittest.exe>
 # quittest.exe is tests/programs/quittest.c:
-#   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o quittest.exe tests/programs/quittest.c
+#   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o quittest.exe tests/programs/quittest.c -lcomdlg32
 #
 # Runs quittest.exe in a throwaway prefix, one mode after another, and sends Command-Q to it (a key
 # event to that process only, through tests/menubar.swift). It also works with the screen locked.
@@ -24,11 +24,13 @@ tools=$(mktemp -d "$TEST_TMP/ferry-wine-quit.XXXXXX")
 _cleanup_dirs+=("$tools")
 swiftc -O -o "$tools/menubar" "$HERE/menubar.swift"
 mb() { "$tools/menubar" "$@"; }
+swiftc -O -o "$tools/panels" "$HERE/panels.swift"
 mb trusted || { echo "This shell has no Accessibility permission (System Settings > Privacy & Security > Accessibility)" >&2; exit 2; }
 
 failures=0
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1 [log: $(messages)]"; failures=$((failures + 1)); }
+skip() { echo "SKIP: $1"; }
 # wait_until <seconds> <command…>: retries the command every 0.2 s until it succeeds.
 wait_until() {
     local end=$((SECONDS + $1)); shift
@@ -68,92 +70,199 @@ running() { kill -0 "${1:-$pid}" 2>/dev/null; }
 gone() { ! running "$@"; }
 cmdq() { mb key "$pid" 12 "${1:-cmd}"; }
 dialog() { (( $(count asking) > $(count answer) )); }
-answer() { run_wine "$prefix" 'C:\quittest.exe' answer 'C:\quit.log' "$1" >>"$tools/run.log" 2>&1; wait_until 5 no_dialog || true; }
+answer() { run_wine "$prefix" 'C:\quittest.exe' answer 'C:\quit.log' "$1" >>"$tools/run.log" 2>&1 || true; wait_until 5 no_dialog || true; }
 no_dialog() { ! dialog; }
 finish() { if running; then kill -9 "$pid" 2>/dev/null || true; fi; wait_until 10 gone || true; }
 
+# registry <value>=<data>…: string values of Wine's Mac Driver key.
+registry() {
+    local v
+    for v in "$@"; do run_wine "$prefix" reg add 'HKCU\Software\Wine\Mac Driver' /v "${v%%=*}" /d "${v#*=}" /f >>"$tools/run.log" 2>&1; done
+    wait_wineserver "$prefix"
+}
+
 echo "==> Prefix $prefix"
 
-# (a) Agrees: ends at once, without WM_CLOSE. Command-Option-Q and the Dock's Quit do the same.
+# (a) Nothing to ask: the window gets WM_CLOSE and the program ends by itself. Command-Option-Q and
+#     the Dock's Quit do the same.
 for how in cmd cmd-opt dock; do
-    start agree
+    start plain
     if [[ $how == dock ]]; then mb quit "$pid"; else cmdq $how; fi
-    if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(a) agrees ($how): ends at once"
-    else fail "(a) agrees ($how): still running, or not by agreeing"; fi
+    if wait_until 3 gone && logged WM_CLOSE && logged end && ! logged WM_QUERYENDSESSION; then pass "(a) plain ($how): closes by itself"
+    else fail "(a) plain ($how): still running, or not by WM_CLOSE"; fi
     finish
 done
 
-# (b) Refuses: gets WM_CLOSE at once and closes by itself.
-start refuse; cmdq
-if wait_until 3 gone && logged 'WM_ENDSESSION 0' && logged end; then pass "(b) refuses: closed by WM_CLOSE: $(messages)"
-else fail "(b) refuses: not closed by WM_CLOSE"; fi
+# (b) Agrees to WM_QUERYENDSESSION but asks about unsaved work on WM_CLOSE: one Command-Q, then two
+#     quick ones, then more while it asks, also after 10 s, must leave it there. After Cancel,
+#     Command-Q asks again, however soon; Yes closes it.
+for mode in edit box; do
+    start $mode; cmdq; sleep 1
+    if running && dialog && ! logged WM_QUERYENDSESSION; then pass "(b) $mode: one Command-Q asks about unsaved work"
+    else fail "(b) $mode: one Command-Q didn't ask"; fi
+    answer 2; sleep 0.3; cmdq; sleep 0.2; cmdq; sleep 1
+    if running && dialog && [[ $(count asking) == 2 ]]; then pass "(b) $mode: after Cancel, two quick ones ask again, once"
+    else fail "(b) $mode: after Cancel, two quick ones ended it, or it wasn't asked once"; fi
+    sleep 3; cmdq; sleep 4; cmdq; sleep 5; cmdq; sleep 4; cmdq; sleep 1
+    if running && dialog && [[ $(count answer) == 1 && $(count asking) == 2 && $(count WM_CLOSE) == 2 ]]; then
+        pass "(b) $mode: Command-Q leaves the open question alone, also after 10 s"
+    else fail "(b) $mode: Command-Q while it asks ended it, closed the question or asked twice"; fi
+    answer 2; sleep 4; cmdq; wait_until 5 dialog || true; answer 6
+    if wait_until 5 gone && logged end; then pass "(b) $mode: answered Yes, it closes by itself"
+    else fail "(b) $mode: answered Yes, still open"; fi
+    finish
+done
+
+# (c) The question comes late: a press before it is too soon to count, with the window up or hidden.
+for mode in late traylate; do
+    start $mode; cmdq; sleep 1.5; cmdq; sleep 3; cmdq; sleep 4; cmdq; sleep 1
+    if running && dialog && [[ $(count answer) == 0 ]] && ! logged WM_QUERYENDSESSION; then pass "(c) $mode: a question 2 s after WM_CLOSE is reached"
+    else fail "(c) $mode: ended before or while it asked"; fi
+    finish
+done
+
+# (d) A question was open before the first Command-Q, with and without an owner.
+for mode in open openbox; do
+    start $mode; wait_until 5 dialog || true; sleep 0.5
+    cmdq; sleep 4; cmdq; sleep 4; cmdq; sleep 1
+    if running && dialog && ! logged WM_CLOSE && ! logged WM_QUERYENDSESSION; then pass "(d) $mode: an open question stays, nothing is closed"
+    else fail "(d) $mode: ended, or something was closed"; fi
+    answer 2; cmdq
+    if wait_until 5 gone && logged WM_CLOSE; then pass "(d) $mode: once answered, Command-Q quits"
+    else fail "(d) $mode: once answered, Command-Q didn't quit"; fi
+    finish
+done
+
+# (e) Hides its window on WM_CLOSE and goes on: asked after that, it agrees and ends. Command-Q while
+#     it saves (WM_ENDSESSION) doesn't cut it off. traybox asks on WM_QUERYENDSESSION: Cancel stays.
+start tray; cmdq; wait_until 8 logged 'WM_ENDSESSION 1' || true
+sleep 0.5; cmdq; sleep 3.7; cmdq
+if wait_until 5 gone && logged saved; then pass "(e) tray: one Command-Q ends it, and it finishes saving: $(messages)"
+else fail "(e) tray: not ended, or cut off while saving"; fi
+finish
+start traybox; cmdq; wait_until 8 dialog || true
+sleep 4; cmdq; sleep 4; cmdq; sleep 1
+if running && dialog && [[ $(count WM_QUERYENDSESSION) == 1 && $(count answer) == 0 ]]; then pass "(e) traybox: its question stays"
+else fail "(e) traybox: ended, or its question was closed"; fi
+answer 2; sleep 1
+if running && [[ $(count WM_QUERYENDSESSION) == 1 ]]; then pass "(e) traybox: Cancel keeps it running"
+else fail "(e) traybox: Cancel didn't keep it running"; fi
 finish
 
-# (c) Another thread's window never answers: WM_CLOSE after 2 s.
-start silent; cmdq; sleep 1
-early=$(count WM_CLOSE)
-if [[ $early == 0 ]] && wait_until 4 logged end; then pass "(c) no answer: WM_CLOSE after 2 s: $(messages)"
-else fail "(c) no answer: WM_CLOSE after 1 s: $early"; fi
+# (f) No window that can be closed: asked at once, it agrees and ends.
+start noclose; cmdq
+if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) noclose: agrees and ends at once"
+else fail "(f) noclose: still running, or got WM_CLOSE"; fi
 finish
 
-# (d) Never handles messages: nothing on the first Command-Q, ended by the second.
+# (g) Never handles messages: nothing on the first Command-Q, ended by the second.
 start hang; wait_until 5 logged hung || true
-cmdq; sleep 4
+cmdq; sleep 1.5; cmdq; sleep 2.5
 running && first=1 || first=0
 cmdq
-if [[ $first == 1 ]] && wait_until 3 gone; then pass "(d) hung: the second Command-Q ends it"
-else fail "(d) hung: still running after the first: $first, after the second: $(running && echo yes || echo no)"; fi
+if [[ $first == 1 ]] && wait_until 3 gone; then pass "(g) hang: the second Command-Q ends it, not before 3 s"
+else fail "(g) hang: still running before 3 s: $first, after the second: $(running && echo yes || echo no)"; fi
 finish
 
-# (e) Refuses and ignores WM_CLOSE: a double press and a repeating key don't end it, a second one does;
-#     after 10 s a Command-Q is a first one again.
-start stubborn; cmdq; sleep 0.3; cmdq; sleep 2; cmdq cmd-repeat; sleep 0.5
-if running && [[ $(count WM_CLOSE) == 1 ]]; then pass "(e) a double press and a repeating key don't end the process"
-else fail "(e) a double press or a repeating key ended the process or counted twice"; fi
-sleep 9; cmdq; sleep 1
-if running && [[ $(count WM_CLOSE) == 2 ]]; then pass "(e) after 10 s Command-Q asks again"
-else fail "(e) after 10 s Command-Q didn't ask again"; fi
-sleep 0.5; cmdq
-if wait_until 3 gone; then pass "(e) ignores WM_CLOSE: the second Command-Q ends it"
-else fail "(e) ignores WM_CLOSE: the second Command-Q didn't end it"; fi
+# (h) Ignores WM_CLOSE: a press within 3 s and a repeating key don't end it; after 10 s a Command-Q is
+#     a first one again; the second one ends it.
+start stubborn; cmdq; sleep 0.3; cmdq; sleep 2; cmdq; sleep 1.5; cmdq cmd-repeat; sleep 0.5
+if running && [[ $(count WM_CLOSE) == 1 ]]; then pass "(h) stubborn: too early a press and a repeating key don't end it"
+else fail "(h) stubborn: an early press or a repeating key ended it or counted"; fi
+sleep 8; cmdq; sleep 1
+if running && [[ $(count WM_CLOSE) == 2 ]]; then pass "(h) stubborn: after 10 s Command-Q is a first one again"
+else fail "(h) stubborn: after 10 s Command-Q wasn't a first one"; fi
+sleep 3; cmdq
+if wait_until 3 gone; then pass "(h) stubborn: the second Command-Q ends it"
+else fail "(h) stubborn: the second Command-Q didn't end it"; fi
 finish
 
-# (f) Asks "save changes?" on WM_CLOSE: no Command-Q ends it while it asks, also after 10 s; Cancel
-#     keeps it open and the next Command-Q asks again; an answer closes it.
-start save; cmdq
-wait_until 5 dialog || true
-sleep 1.5; cmdq; sleep 1; cmdq; sleep 10; cmdq; sleep 1.5; cmdq; sleep 1
-if running && dialog && [[ $(count WM_CLOSE) == 1 ]]; then pass "(f) asks about unsaved changes: Command-Q doesn't end it while it asks"
-else fail "(f) asks about unsaved changes: ended, or asked twice"; fi
-answer 2; sleep 0.5; cmdq; sleep 1.5
-if running && dialog && [[ $(count WM_CLOSE) == 2 ]]; then pass "(f) after Cancel, Command-Q asks again"
-else fail "(f) after Cancel, Command-Q didn't ask again"; fi
-answer 2; sleep 0.5; cmdq; wait_until 5 dialog || true; answer 6
-if wait_until 5 gone && logged end; then pass "(f) answered Yes: closes by itself"
-else fail "(f) answered Yes: still open"; fi
-finish
-
-# (g) Asks on WM_QUERYENDSESSION itself, longer than the 2 s: not asked twice, and Cancel stays.
-start ask; cmdq; sleep 4
-if running && dialog && [[ $(count WM_CLOSE) == 0 ]]; then pass "(g) asks on WM_QUERYENDSESSION: no WM_CLOSE while it asks"
-else fail "(g) asks on WM_QUERYENDSESSION: ended or got WM_CLOSE"; fi
-answer 2; sleep 2
-if running && no_dialog && [[ $(count WM_CLOSE) == 0 && $(count WM_QUERYENDSESSION) == 1 ]]; then pass "(g) Cancel keeps it open, without asking again"
-else fail "(g) Cancel: ended or asked again"; fi
-finish
-
-# (h) A launcher's helpers (patch 0022): quitting EpicGamesLauncher.exe, by agreeing or by the second
-#     Command-Q, also quits EpicWebHelper.exe; another program stays.
-for mode in agree stubborn; do
-    others= ; start agree EpicWebHelper.exe; helper=$pid
-    others=$helper; start agree; other=$pid
+# (i) A launcher's helpers (patch 0022): quitting EpicGamesLauncher.exe, which closes by itself, hides
+#     and is asked, or is ended by the second Command-Q, also quits EpicWebHelper.exe; another
+#     program stays.
+for mode in plain tray stubborn; do
+    others= ; start plain EpicWebHelper.exe; helper=$pid
+    others=$helper; start plain; other=$pid
     others=$(printf '%s\n' "$helper" "$other"); start $mode EpicGamesLauncher.exe
     cmdq
-    [[ $mode == agree ]] || { sleep 1.5; cmdq; }
-    if wait_until 5 gone "$pid" && wait_until 5 gone "$helper" && running "$other"; then pass "(h) the launcher ($mode) takes its helper along, not another program"
-    else fail "(h) the launcher ($mode): launcher $(gone && echo gone || echo runs), helper $(gone "$helper" && echo gone || echo runs), other $(gone "$other" && echo gone || echo runs)"; fi
+    [[ $mode != stubborn ]] || { sleep 4; cmdq; }
+    if wait_until 15 gone "$pid" && wait_until 5 gone "$helper" && running "$other"; then pass "(i) the launcher ($mode) takes its helper along, not another program"
+    else fail "(i) the launcher ($mode): launcher $(gone && echo gone || echo runs), helper $(gone "$helper" && echo gone || echo runs), other $(gone "$other" && echo gone || echo runs)"; fi
     for pid in "$pid" "$helper" "$other"; do finish; done
 done
+others=
+
+# (j) A Mac Save panel counts as a question, also once it has been cancelled: then Command-Q is a
+#     first one again.
+export FERRY_MAC_PANELS=on
+start panel; cmdq; wait_until 8 dialog || true; sleep 4; cmdq; sleep 1
+if running && dialog && [[ $(count WM_CLOSE) == 1 ]]; then pass "(j) panel: Command-Q leaves the Mac Save panel alone"
+else fail "(j) panel: ended, or closed twice"; fi
+"$tools/panels" press "$pid" Cancel >>"$tools/run.log" 2>&1 || true   # not with the screen locked
+if wait_until 5 no_dialog; then
+    sleep 4; cmdq; sleep 1
+    if running && dialog && [[ $(count WM_CLOSE) == 2 ]]; then pass "(j) panel: after it was cancelled, Command-Q asks again"
+    else fail "(j) panel: after it was cancelled, Command-Q didn't ask again"; fi
+else skip "(j) panel: couldn't press the panel's Cancel button (is the screen locked?), so the press after it wasn't checked"; fi
+finish
+unset FERRY_MAC_PANELS
+
+# (k) A quit with a reason (logout, restart, shutdown) is Wine's own: asked once, no WM_CLOSE, and a
+#     second one doesn't end it.
+for reason in logo rrst rsdn rest shut; do
+    start stubborn
+    if ! mb quit "$pid" $reason 2>>"$tools/run.log"; then
+        skip "(k) reasons: this shell has no permission to send Apple events with one: $(tail -n 1 "$tools/run.log")"; finish; break
+    fi
+    sleep 4; mb quit "$pid" $reason; sleep 1
+    if running && ! logged WM_CLOSE && [[ $(count WM_QUERYENDSESSION) == 2 ]]; then pass "(k) $reason: asked each time, not closed or ended"
+    else fail "(k) $reason: closed, ended or not asked"; fi
+    finish
+done
+
+start plain
+if mb quit "$pid" shut 2>>"$tools/run.log"; then
+    if wait_until 3 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(k) shut: a program that agrees ends at once"
+    else fail "(k) shut: a program that agrees didn't end by agreeing"; fi
+fi
+finish
+
+# (l) Command is Ctrl: Command-Q is the program's Ctrl+Q, and Command-Option-Q quits. With only the
+#     left one as Ctrl, the right one's Command-Q quits.
+# quits <what> <modifiers> yes|no
+quits() {
+    local got=no
+    start plain; cmdq "$2"
+    if wait_until 3 gone; then got=yes; fi
+    if [[ $got == "$3" && ( $3 == yes || $(count WM_CLOSE) == 0 ) ]]; then pass "(l) $1: $2-Q quits: $3 [$(messages)]"
+    else fail "(l) $1: $2-Q quits: $got, expected $3"; fi
+    finish
+}
+# shows <what> <shortcut>: the Quit item's shortcut in the menu (needs an unlocked screen)
+shows() {
+    local menu got
+    mb unlocked || { skip "(l) $1: the menu's shortcut (the screen is locked)"; return 0; }
+    start plain
+    menu=$(mb bar "$pid" | sed -n 2p)
+    got=$(mb items "$pid" "$menu" | awk -F '\t' '$4 ~ /Q$/ {print $4}' | paste -sd ' ' -) || true
+    if [[ "$got" == "$2" ]]; then pass "(l) $1: the menu shows $got for Quit"
+    else fail "(l) $1: the menu shows '$got' for Quit, expected $2"; fi
+    finish
+}
+shows "no Command key is Ctrl" "⌘Q"
+registry LeftCommandIsCtrl=y RightCommandIsCtrl=y
+shows "both Command keys are Ctrl" "⌥⌘Q"
+quits "both Command keys are Ctrl" cmd no
+quits "both Command keys are Ctrl" rcmd no
+quits "both Command keys are Ctrl" cmd-opt yes
+registry RightCommandIsCtrl=n
+shows "the left Command is Ctrl" "⌥⌘Q"
+quits "the left Command is Ctrl" cmd no
+quits "the left Command is Ctrl" rcmd yes
+quits "the left Command is Ctrl" cmd-opt yes
+registry LeftCommandIsCtrl=n RightCommandIsCtrl=y
+quits "the right Command is Ctrl" rcmd no
+quits "the right Command is Ctrl" cmd yes
 
 stop_prefix_processes "$prefix"
 if [[ $failures -eq 0 ]]; then echo "Quit test PASSED"; else echo "Quit test FAILED ($failures failed)"; exit 1; fi
