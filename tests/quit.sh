@@ -208,6 +208,27 @@ if wait_until 8 gone && logged saved && logged end; then pass "(r) traysave: fin
 else fail "(r) traysave: cut off while saving, or still running"; fi
 finish
 
+# (s) The answer to "is this a question" follows the owner. A message box for the whole task disables
+#     and enables every window of the thread, the hidden owner of the main window last: once it is
+#     answered, the main window is no question. A window disabled after its dialog showed makes that
+#     dialog one.
+start taskmodal; wait_until 5 dialog || true; sleep 1; answer 2; sleep 0.5; cmdq
+if wait_until 3 gone && [[ $(count WM_CLOSE) == 1 ]] && logged end; then pass "(s) taskmodal: after its question was answered, Command-Q closes it"
+else fail "(s) taskmodal: after its question was answered, Command-Q didn't close it"; fi
+finish
+start latebox; wait_until 5 dialog || true; sleep 2
+cmdq; sleep 4; cmdq; sleep 4; cmdq; sleep 1
+if running; then pass "(s) latebox: a dialog whose owner was disabled after it showed protects a busy program"
+else fail "(s) latebox: ended with its dialog open"; fi
+finish
+
+# (t) Hides its window on WM_CLOSE and saves for 8 s on its only thread: a second Command-Q doesn't
+#     cut it off.
+start closesave; cmdq; sleep 4; cmdq
+if wait_until 8 gone && logged saved && logged end; then pass "(t) closesave: finishes saving on its only thread and ends by itself"
+else fail "(t) closesave: cut off while saving, or still running"; fi
+finish
+
 # (g) Never handles messages: nothing on the first Command-Q, ended by the second.
 start hang; wait_until 5 logged hung || true
 cmdq; sleep 1.5; cmdq; sleep 2.5

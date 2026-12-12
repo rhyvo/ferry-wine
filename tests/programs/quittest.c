@@ -25,6 +25,10 @@
  *             handling messages
  *   traysave  hides its window on WM_CLOSE and ends by itself after saving for 8 s on another thread,
  *             then logs "saved"
+ *   latebox   the same, but it disables its window only after the dialog shows
+ *   taskmodal its window is owned by a hidden one; a second after it shows, it asks in a message box
+ *             for the whole task (MB_TASKMODAL) without an owner
+ *   closesave hides its window on WM_CLOSE, saves for 8 s on the same thread, logs "saved" and ends
  *   hidebox   hides its window on WM_CLOSE, then asks in a message box owned by it
  *   busy      a second after its window shows, saves for 5 s on another thread, with the window
  *             disabled, then logs "saved"
@@ -58,7 +62,7 @@ static BOOL ask_save(HWND hwnd)
     int answer;
 
     log_line("asking", -1);
-    answer = MessageBoxA(hwnd, "Save changes?", "Ferry quit question", MB_YESNOCANCEL);
+    answer = MessageBoxA(hwnd, "Save changes?", "Ferry quit question", MB_YESNOCANCEL | (is("taskmodal") ? MB_TASKMODAL : 0));
     log_line("answer", answer);
     return answer != IDCANCEL;
 }
@@ -105,6 +109,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (is("twothread")) { ShowWindow(hwnd, SW_HIDE); Sleep(12000); if (!ask_save(NULL)) return 0; }
         if (is("box") && !ask_save(NULL)) return 0;
         if (is("panel") && !save_panel(hwnd)) return 0;
+        if (is("closesave")) { ShowWindow(hwnd, SW_HIDE); Sleep(8000); log_line("saved", -1); }
         if (is("traysave"))
         {
             ShowWindow(hwnd, SW_HIDE);
@@ -123,16 +128,17 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, wp);
         if (is("hang")) { log_line("hung", -1); Sleep(INFINITE); }
         if (is("open")) ask_save(hwnd);
-        if (is("busybox"))
+        if (is("busybox") || is("latebox"))
         {
-            EnableWindow(hwnd, FALSE);
+            if (is("busybox")) EnableWindow(hwnd, FALSE);
             CreateWindowA("static", "Saving", WS_POPUP | WS_CAPTION | WS_VISIBLE, 300, 300, 200, 100, hwnd, 0, 0, 0);
+            if (is("latebox")) EnableWindow(hwnd, FALSE);
             log_line("asking", -1);
             Sleep(INFINITE);
         }
         if (is("hidden")) ShowWindow(hwnd, SW_HIDE);
         if (is("busy")) { EnableWindow(hwnd, FALSE); CloseHandle(CreateThread(NULL, 0, save_thread, hwnd, 0, NULL)); }
-        if (is("openbox")) ask_save(NULL);
+        if (is("openbox") || is("taskmodal")) ask_save(NULL);
         if (is("late") && ask_save(hwnd)) DestroyWindow(hwnd);
         if (is("traylate") && ask_save(NULL)) DestroyWindow(hwnd);
         break;
@@ -187,8 +193,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     if (is("noclose")) wc.style = CS_NOCLOSE;
     RegisterClassA(&wc);
     if (is("twothread")) CloseHandle(CreateThread(NULL, 0, second_thread, NULL, 0, NULL));
-    if (is("owned") || is("owned0") || is("owned1"))
-        owner = CreateWindowA("static", "owner", WS_POPUP | (is("owned") ? 0 : WS_VISIBLE), 0, 0,
+    if (is("owned") || is("owned0") || is("owned1") || is("taskmodal"))
+        owner = CreateWindowA("static", "owner", WS_POPUP | (is("owned") || is("taskmodal") ? 0 : WS_VISIBLE), 0, 0,
                               is("owned1"), is("owned1"), 0, 0, inst, 0);
     if (is("overlay") || is("dialog"))
         CreateWindowA("static", "second", WS_POPUP | WS_VISIBLE | (is("overlay") ? WS_DISABLED : 0),
@@ -204,7 +210,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
                          200, 200, 400, 300, owner, 0, inst, 0);
     SetForegroundWindow(hwnd);
     log_line("shown", -1);
-    if (is("hang") || is("open") || is("openbox") || is("hidden") || is("busy") || is("busybox")) SetTimer(hwnd, 1, 1000, NULL);
+    if (is("hang") || is("open") || is("openbox") || is("hidden") || is("busy") || is("busybox") || is("latebox") || is("taskmodal")) SetTimer(hwnd, 1, 1000, NULL);
     while (GetMessageA(&msg, 0, 0, 0) > 0)
     {
         TranslateMessage(&msg);
