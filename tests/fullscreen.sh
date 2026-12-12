@@ -1,0 +1,89 @@
+#!/bin/bash
+# Manual test (needs a display, so it isn't run in CI): a program that goes full screen at start has
+# its window where it put it, so clicks land where the pointer is
+# (patches/0028-winemac-fullscreen-at-start-position.patch).
+#
+# Usage: tests/fullscreen.sh <ferry-wine-*.tar.xz | unpacked folder> <fstest.exe>
+# fstest.exe is tests/programs/fstest.c:
+#   <MacPorts>/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o fstest.exe tests/programs/fstest.c -lgdi32
+#
+# Starts fstest.exe in a throwaway prefix in each of the orders programs use: the display mode before
+# the window, after it, right after it. With the screen unlocked the display really changes its mode,
+# and the test clicks in the window (it moves the pointer, and needs Accessibility permission for
+# this shell): leave the Mac alone while it runs. With the screen locked macOS refuses the mode, which
+# Wine then keeps for when the program is active, and only the window's position is checked.
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+. "$HERE/lib.sh"
+
+[[ $# -eq 2 ]] || { echo "Usage: $0 <ferry-wine-*.tar.xz | folder> <fstest.exe>" >&2; exit 2; }
+use_engine "$1"
+FSTEST=$2
+[[ -f "$FSTEST" ]] || { echo "No $FSTEST" >&2; exit 2; }
+if why=$(no_usable_metal); then vulkan_off; echo "NOTE: $why, so this run has Vulkan turned off"; fi
+
+tools=$(mktemp -d "$TEST_TMP/ferry-wine-fullscreen.XXXXXX")
+_cleanup_dirs+=("$tools")
+swiftc -O -o "$tools/fs" "$HERE/fullscreen.swift"
+swiftc -O -o "$tools/menubar" "$HERE/menubar.swift"
+fs() { "$tools/fs" "$@"; }
+locked=0
+if ! "$tools/menubar" unlocked; then
+    locked=1
+    echo "NOTE: the screen is locked: no display mode change and no clicks, only the window's position"
+elif ! "$tools/menubar" trusted; then
+    echo "This shell has no Accessibility permission (System Settings > Privacy & Security > Accessibility)" >&2; exit 2
+fi
+
+failures=0
+pass() { echo "PASS: $1"; }
+fail() { echo "FAIL: $1"; failures=$((failures + 1)); tr -d '\r' <"$log" | sed 's/^/    /'; }
+
+read -r screen_w screen_h <<<"$(fs screen)"
+# the largest mode smaller than the desktop's both ways
+read -r w h <<<"$(fs modes | awk -v w="$screen_w" -v h="$screen_h" '$1 < w && $2 < h' | sort -n | tail -n 1)"
+[[ -n "$w" ]] || { echo "No display mode smaller than the desktop's $screen_w x $screen_h" >&2; exit 2; }
+echo "==> Desktop $screen_w x $screen_h, full screen $w x $h"
+
+new_prefix prefix
+WINE_TIMEOUT=300 run_wine "$prefix" wineboot -u >"$tools/wineboot.log" 2>&1 && wait_wineserver "$prefix"
+cp "$FSTEST" "$prefix/drive_c/fstest.exe"
+log="$prefix/drive_c/fs.log"
+
+# check <what> <step…>: runs fstest.exe with these steps and checks its window, then its clicks.
+check() {
+    local what=$1 p pid='' end=$((SECONDS + 60)) now clicks expected; shift
+    rm -f "$log"
+    WINE_TIMEOUT=120 run_wine "$prefix" 'C:\fstest.exe' 'C:\fs.log' "$w" "$h" "$@" >>"$tools/run.log" 2>&1 &
+    until grep -q '^now' "$log" 2>/dev/null; do
+        (( SECONDS < end )) || { echo "FAIL: $what: no window"; stop_prefix_processes "$prefix"; exit 1; }
+        sleep 0.5
+    done
+    sleep 3
+    for p in $(pids_of_prefix "$prefix"); do [[ "$(ps -o comm= -p "$p")" != 'C:\fstest.exe' ]] || pid=$p; done
+
+    now=$(tr -d '\r' <"$log" | grep '^now' | tail -n 1)
+    if [[ "$now" == "now: window 0,0,$w,$h client 0,0,$w,$h screen "* ]]; then pass "$what: the program has its window at 0,0"
+    else fail "$what: ${now#now: }"; fi
+
+    if [[ $locked == 0 ]]; then
+        if [[ "$(fs screen)" == "$w $h" && "$(fs window "$pid")" == "0 0 $w $h" ]]; then pass "$what: the Mac has it there too"
+        else fail "$what: the Mac's screen $(fs screen), window $(fs window "$pid")"; fi
+        fs click 300 400; sleep 0.5; fs click 300 10; sleep 0.5
+        clicks=$(tr -d '\r' <"$log" | grep '^click' || true)
+        expected=$'click client 300,400 screen 300,400 cursor 300,400\nclick client 300,10 screen 300,10 cursor 300,10'
+        if [[ "$clicks" == "$expected" ]]; then pass "$what: clicks land where the pointer is"
+        else fail "$what: clicked at 300,400 and 300,10"; fi
+    fi
+    kill -9 "$pid" 2>/dev/null || true
+    sleep 2
+}
+
+check "the display mode, then the window" mode popup show
+check "the window, then the display mode" popup show wait mode wait
+check "the window, right after it the display mode" popup show mode
+check "a window made borderless" caption show mode strip pos
+
+stop_prefix_processes "$prefix"
+if [[ $failures -eq 0 ]]; then echo "Full screen test PASSED"; else echo "Full screen test FAILED ($failures failed)"; exit 1; fi

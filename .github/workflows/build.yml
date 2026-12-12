@@ -166,6 +166,8 @@ jobs:
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/menutest.exe" tests/programs/menutest.c
           # tests/quit.sh is manual too: quittest.c builds.
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/quittest.exe" tests/programs/quittest.c
+          # tests/fullscreen.sh is manual too: fstest.c builds.
+          /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/fstest.exe" tests/programs/fstest.c -lgdi32
           # tests/notify.sh is manual too (a display, Accessibility, notification permission): balloontest.c builds.
           /opt/local/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest.exe" tests/programs/balloontest.c
           /opt/local/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -mwindows -o "$RUNNER_TEMP/balloontest32.exe" tests/programs/balloontest.c

@@ -1,0 +1,177 @@
+Subject: winemac: A window that goes full screen at start stays where the program put it.
+
+Games put a borderless window at 0,0 and set the display mode. Cocoa keeps a window that doesn't
+cover its screen below the menu bar, so while the display still had its old, larger mode, Cocoa
+moved the window down by the menu bar's height (30 points) and Wine told the program it was at
+0,30. When the mode then changed, the window stayed there. A program that takes the pointer's screen
+position as a position in its window, which is right for a window at 0,0, then got clicks that much
+lower than the pointer. Going to a window and back to full screen put it at 0,0 again.
+
+It happened when the window came before the mode, and also the other way round when the mode was set
+before the program was the active app (macdrv keeps it until then) or before NSScreen showed it.
+
+- Cocoa doesn't move a window that covers a display in the mode the program has set for it, even if
+  that mode isn't in effect or NSScreen doesn't show it yet.
+- When a mode is set, a window Cocoa had moved, and that covers the display from where Wine had put
+  it, goes back there, and the program is told (WM_WINDOWPOSCHANGED). The same when the back end
+  reasserts the moved position as the displays change.
+
+A borderless window smaller than the screen, with no mode set for it, is still kept below the menu
+bar, as before.
+Tested by tests/fullscreen.sh.
+---
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index f4a55d4..5e4e2d6 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -135,6 +135,7 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
+     - (double) ticksForEventTime:(NSTimeInterval)eventTime;
+ 
+     - (void) windowGotFocus:(WineWindow*)window;
++    - (BOOL) rectCoversChangedDisplay:(NSRect)rect;
+     - (void) windowWasShown:(WineWindow*)window;
+     - (void) updateWindowsMenus;
+     - (BOOL) enterMenuLoopForWindow:(WineWindow*)window;
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 2a996a1..9466cf6 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -1028,11 +1028,39 @@ - (BOOL) setMode:(CGDisplayModeRef)mode forDisplay:(CGDirectDisplayID)displayID
+         }
+ 
+         if (ret)
++        {
++            for (NSWindow* window in [NSApp windows])
++            {
++                if ([window isKindOfClass:[WineWindow class]])
++                    [(WineWindow*)window displayModeWasSet];
++            }
+             [self adjustWindowLevels];
++        }
+ 
+         return ret;
+     }
+ 
++    /* Whether the rect (top-down) covers a display whose mode the program has changed, as it is in
++       that mode: one that is only set once the app is active, or one the screens don't show yet. */
++    - (BOOL) rectCoversChangedDisplay:(NSRect)rect
++    {
++        NSMutableSet* displayIDs = [NSMutableSet setWithArray:[latentDisplayModes allKeys]];
++
++        [displayIDs addObjectsFromArray:[originalDisplayModes allKeys]];
++        for (NSNumber* displayID in displayIDs)
++        {
++            CGDisplayModeRef mode = CGDisplayModeRetain((CGDisplayModeRef)latentDisplayModes[displayID]);
++            NSRect display;
++
++            if (!mode && !(mode = CGDisplayCopyDisplayMode([displayID unsignedIntValue]))) continue;
++            display.origin = NSPointFromCGPoint(CGDisplayBounds([displayID unsignedIntValue]).origin);
++            display.size = NSMakeSize(CGDisplayModeGetWidth(mode), CGDisplayModeGetHeight(mode));
++            CGDisplayModeRelease(mode);
++            if (NSContainsRect(rect, display)) return YES;
++        }
++        return NO;
++    }
++
+     - (BOOL) areDisplaysCaptured
+     {
+         return ([originalDisplayModes count] > 0 || displaysCapturedForFullscreen);
+diff --git a/dlls/winemac.drv/cocoa_window.h b/dlls/winemac.drv/cocoa_window.h
+index 4eccfc8..6a23d7d 100644
+--- a/dlls/winemac.drv/cocoa_window.h
++++ b/dlls/winemac.drv/cocoa_window.h
+@@ -48,6 +48,9 @@ @interface WineWindow : NSPanel <NSWindowDelegate>
+     NSRect wineFrame;
+     NSRect roundedWineFrame;
+ 
++    NSRect askedContentRect;    /* where Wine put the window's content (top-down) before Cocoa */
++    NSRect pushedContentRect;   /* moved it here, below the menu bar; both empty if it didn't */
++
+     BOOL shapeChangedSinceLastDraw;
+ 
+     BOOL usePerPixelAlpha;
+@@ -111,4 +114,6 @@ - (void) updateForCursorClipping;
+ 
+     - (void) setRetinaMode:(BOOL)mode;
+ 
++    - (void) displayModeWasSet;
++
+ @end
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 7667af0..e5c807b 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -86,6 +86,13 @@ static NSUInteger style_mask_for_features(const struct macdrv_window_features* w
+ }
+ 
+ 
++/* The same but for the rounding to whole Windows pixels. */
++static BOOL same_rect(NSRect a, NSRect b)
++{
++    return fabs(NSMinX(a) - NSMinX(b)) < 1 && fabs(NSMinY(a) - NSMinY(b)) < 1 &&
++           fabs(NSMaxX(a) - NSMaxX(b)) < 1 && fabs(NSMaxY(a) - NSMaxY(b)) < 1;
++}
++
+ static BOOL frame_intersects_screens(NSRect frame, NSArray* screens)
+ {
+     NSScreen* screen;
+@@ -1894,6 +1901,15 @@ - (void) setFrameAndWineFrame:(NSRect)frame
+ 
+     - (void) setFrameFromWine:(NSRect)contentRect
+     {
++        if (!NSIsEmptyRect(pushedContentRect))
++        {
++            /* Wine has only learned where Cocoa moved the window.  See -displayModeWasSet. */
++            if (!same_rect(contentRect, pushedContentRect))
++                askedContentRect = pushedContentRect = NSZeroRect;
++            else if ([[WineApplicationController sharedController] rectCoversChangedDisplay:askedContentRect])
++                contentRect = askedContentRect;
++        }
++
+         /* Origin is (left, top) in a top-down space.  Need to convert it to
+            (left, bottom) in a bottom-up space. */
+         [[WineApplicationController sharedController] flipRect:&contentRect];
+@@ -2336,10 +2352,42 @@ - (NSRect) constrainFrameRect:(NSRect)frameRect toScreen:(NSScreen *)screen
+         NSRect contentRect = [self contentRectForFrameRect:frameRect];
+         if (!screen_covered_by_rect(contentRect, screens) &&
+             frame_intersects_screens(frameRect, screens))
+-            frameRect = [super constrainFrameRect:frameRect toScreen:screen];
++        {
++            WineApplicationController* controller = [WineApplicationController sharedController];
++            NSRect constrained;
++
++            // The same for a display whose mode the program has changed: the screens may
++            // not show it yet.
++            [controller flipRect:&contentRect];
++            if ([controller rectCoversChangedDisplay:contentRect])
++                return frameRect;
++
++            constrained = [super constrainFrameRect:frameRect toScreen:screen];
++            if (!NSEqualRects(constrained, frameRect))
++            {
++                askedContentRect = contentRect;
++                pushedContentRect = [self contentRectForFrameRect:constrained];
++                [controller flipRect:&pushedContentRect];
++            }
++            frameRect = constrained;
++        }
+         return frameRect;
+     }
+ 
++    // The program changed the display mode.  If Cocoa moved the window below the menu bar before
++    // that, and where Wine had put it it covers the display now, move it back there.
++    - (void) displayModeWasSet
++    {
++        if (!NSIsEmptyRect(pushedContentRect) && [self isOrderedIn])
++        {
++            NSRect contentRect = [self contentRectForFrameRect:self.frame];
++
++            [[WineApplicationController sharedController] flipRect:&contentRect];
++            if (same_rect(contentRect, pushedContentRect))
++                [self setFrameFromWine:pushedContentRect];
++        }
++    }
++
+     // This private method of NSWindow is called as Cocoa reacts to the display
+     // configuration changing.  Among other things, it adjusts the window's
+     // frame based on how the screen(s) changed size.  That tells Wine that the

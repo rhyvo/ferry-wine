@@ -78,6 +78,8 @@ tests/laa.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/laa.e
 tests/menubar.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/menutest.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/quittest.exe tests/programs/quittest.c
 tests/quit.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/quittest.exe
+~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -mwindows -o /tmp/fstest.exe tests/programs/fstest.c -lgdi32
+tests/fullscreen.sh ~/ferry-wine-build/out/ferry-wine-local-macos-x64.tar.xz /tmp/fstest.exe
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/cpucheck.exe tests/programs/cpucheck.c
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/i686-w64-mingw32-gcc -O2 -o /tmp/wow64switch.exe tests/programs/wow64switch.c
 ~/ferry-wine-build/macports/libexec/llvm-mingw/bin/x86_64-w64-mingw32-gcc -O2 -o /tmp/modecount.exe tests/programs/modecount.c
