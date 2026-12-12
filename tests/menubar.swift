@@ -14,7 +14,9 @@
 //                                           (a separator is a line with an empty title, disabled;
 //                                           the search field macOS adds to a Help menu is left out)
 //   menubar.swift press <pid> <menu> [<submenu>…] <item>   chooses that item
-//   menubar.swift key <pid> <keycode>       sends that key (a Mac virtual key code) to the app
+//   menubar.swift key <pid> <keycode> [cmd|cmd-opt|cmd-repeat]   sends that key (a Mac virtual key
+//                                           code) to the app; cmd-repeat: as a held key repeating
+//   menubar.swift quit <pid>                asks the app to quit as the Dock does (a quit Apple event)
 import AppKit
 import ApplicationServices
 
@@ -127,11 +129,18 @@ case ("items", 3):
     // Cancelling the menu alone can close it while AppKit keeps tracking the menu bar (no
     // NSMenuDidEndTrackingNotification, so no WM_EXITMENULOOP); cancelling its title ends that too.
     _ = AXUIElementPerformAction(top, kAXCancelAction as CFString)
-case ("key", 3):
+case ("quit", 2):
+    guard let p = pid_t(args[1]), let a = NSRunningApplication(processIdentifier: p) else { fail("no app \(args[1])") }
+    exit(a.terminate() ? 0 : 1)
+case ("key", 3...4):
     guard let p = pid_t(args[1]), let code = CGKeyCode(args[2]) else { fail("bad pid or key code") }
     let source = CGEventSource(stateID: .hidSystemState)
+    let modifiers = args.count > 3 ? args[3] : ""
     for down in [true, false] {   // Wine drops a function key released at once: hold it a moment
-        CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!.postToPid(p)
+        let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down)!
+        if modifiers.hasPrefix("cmd") { event.flags = modifiers == "cmd-opt" ? [.maskCommand, .maskAlternate] : .maskCommand }
+        if modifiers == "cmd-repeat" && down { event.setIntegerValueField(.keyboardEventAutorepeat, value: 1) }
+        event.postToPid(p)
         usleep(50_000)
     }
 case ("press", 4...):
@@ -139,5 +148,5 @@ case ("press", 4...):
     guard let item = items.first(where: { title($0) == args.last! }) else { fail("no item \(args.last!)") }
     exit(AXUIElementPerformAction(item, kAXPressAction as CFString) == .success ? 0 : 1)
 default:
-    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | key <pid> <keycode>")
+    fail("Usage: menubar.swift trusted | unlocked | find <title> <pid…> | front <pid> | windows <pid> | close <pid> <title> | bar <pid> | items <pid> <menu> | press <pid> <menu> [<submenu>…] <item> | key <pid> <keycode> [cmd|cmd-opt|cmd-repeat] | quit <pid>")
 }

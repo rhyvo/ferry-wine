@@ -1,0 +1,502 @@
+Subject: winemac: Command-Q always does something.
+
+Before, Command-Q went to the Windows program as Alt+Q (or Ctrl+Q): Wine's Quit was Command-Option-Q.
+Quitting then asked every window "may the session end?" (WM_QUERYENDSESSION), and if one refused or
+never answered, nothing happened.
+
+- Command-Q is Quit's shortcut (so the program no longer gets Command-Q as Alt+Q, or as Ctrl+Q when
+  Command is Ctrl). Command-Option-Q still works.
+- A program that agrees to WM_QUERYENDSESSION ends at once, as before.
+- If a window refuses, or not all have answered after 2 seconds, the program's windows get WM_CLOSE,
+  as their close buttons would send it: visible top-level windows without an owner, not disabled,
+  whose close button works. An agreement that comes after that no longer ends the process (the
+  program may be asking about unsaved changes by then).
+- A second Command-Q ends the process, like Force Quit. It also works when no thread of the program
+  handles messages.
+
+When the second one counts: while the first is unanswered (however long, if the program is hung), and
+for 10 seconds after the windows were sent WM_CLOSE; later it is a first one again. So that nobody
+loses work by accident it doesn't count
+- as a key repeat, or less than 1 second after the first (a double press);
+- once the program has shown a window or a Mac file panel since the first one, as that may be "save
+  changes?". While that window is open, Command-Q brings it forward, also after the 10 seconds if it
+  keeps another window disabled (a modal dialog). When it has been closed, Command-Q asks again. A
+  program that hangs with such a window open needs macOS's own Force Quit.
+
+The Dock's Quit and quit Apple events take the same path. Logging out, restarting and shutting down
+keep Wine's behaviour. Patch 0022's notification for a launcher's helpers is sent when the launcher
+agrees, as before, and when it is ended by the second Command-Q.
+Tested by tests/quit.sh.
+---
+diff --git a/dlls/winemac.drv/cocoa_app.h b/dlls/winemac.drv/cocoa_app.h
+index ced23c3..f4a55d4 100644
+--- a/dlls/winemac.drv/cocoa_app.h
++++ b/dlls/winemac.drv/cocoa_app.h
+@@ -96,6 +96,13 @@ @interface WineApplicationController : NSObject <NSApplicationDelegate>
+     BOOL beenActive;
+     BOOL terminatingDueToExternalRequest;
+ 
++    BOOL terminateReplyPending;         /* a logout, restart or shutdown waits for our answer */
++    NSTimeInterval quitRequestTime;     /* of the last quit request; 0: none yet */
++    NSTimeInterval quitClosedTime;      /* when its WM_CLOSE step was done; 0: not yet */
++    BOOL quitCloseStarted;
++    BOOL quitShowedWindow;              /* the program showed a window since the request */
++    NSHashTable* quitWindows;           /* those windows (weak) */
++
+     NSMutableSet* windowsBeingDragged;
+ 
+     NSArray* installedWindowsMenuItems;
+@@ -128,6 +135,7 @@ - (void) computeEventTimeAdjustmentFromTicks:(unsigned long long)tickcount uptim
+     - (double) ticksForEventTime:(NSTimeInterval)eventTime;
+ 
+     - (void) windowGotFocus:(WineWindow*)window;
++    - (void) windowWasShown:(WineWindow*)window;
+     - (void) updateWindowsMenus;
+     - (BOOL) enterMenuLoopForWindow:(WineWindow*)window;
+ 
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index 581c5a0..2a996a1 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -52,6 +52,10 @@
+ static NSString* const WineExternalQuitNotificationWineConfigDirKey = @"WineConfigDir";
+ static NSString* const WineExternalQuitNotificationWinePrefixKey = @"WinePrefix";
+ 
++// Seconds, see -quitRequested
++#define QUIT_DOUBLE_PRESS_TIME 1
++#define QUIT_AGAIN_TIME 10
++
+ // Posted in-process by winecoreaudio around macOS's microphone permission dialog.
+ static NSString* const WineWillShowPermissionDialogNotification = @"WineWillShowPermissionDialogNotification";
+ static NSString* const WineDidShowPermissionDialogNotification = @"WineDidShowPermissionDialogNotification";
+@@ -231,6 +235,7 @@ - (void) dealloc
+         [editMenuItem release];
+         [windowMenuItem release];
+         [menuLoopWindow release];
++        [quitWindows release];
+         [eventQueues release];
+         [eventQueuesLock release];
+         if (requestsManipQueue) dispatch_release(requestsManipQueue);
+@@ -301,8 +306,12 @@ - (void) transformProcessToForeground:(BOOL)activateIfTransformed
+                 title = [NSString stringWithFormat:WineLocalizedString(STRING_MENU_ITEM_QUIT_APPNAME), bundleName];
+             else
+                 title = WineLocalizedString(STRING_MENU_ITEM_QUIT);
++            // Command-Q, as in every Mac app; Command-Option-Q, the shortcut before, still works.
++            [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
+             item = [submenu addItemWithTitle:title action:@selector(terminate:) keyEquivalent:@"q"];
+             [item setKeyEquivalentModifierMask:NSEventModifierFlagCommand | NSEventModifierFlagOption];
++            [item setHidden:YES];
++            [item setAllowsKeyEquivalentWhenHidden:YES];
+             item = [[[NSMenuItem alloc] init] autorelease];
+             [item setTitle:WineLocalizedString(STRING_MENU_WINE)];
+             [item setSubmenu:submenu];
+@@ -2291,7 +2300,133 @@ - (void) handleApplicationShouldTerminateReply:(BOOL)reply
+         if (!reply)
+             terminatingDueToExternalRequest = NO;
+ 
+-        [NSApp replyToApplicationShouldTerminate:reply];
++        if (terminateReplyPending)
++        {
++            terminateReplyPending = NO;
++            [NSApp replyToApplicationShouldTerminate:reply];
++        }
++        else if (!reply)
++        {
++            // Refused. If the program showed a window meanwhile, it asked the user: that's the answer.
++            if (!quitShowedWindow)
++                [self closeWindowsForQuit];
++            else if (!quitCloseStarted)
++            {
++                quitCloseStarted = YES;
++                quitClosedTime = [[NSProcessInfo processInfo] systemUptime];
++            }
++        }
++        // else the Windows side ends the process
++    }
++
++    - (BOOL) postQuitEvent:(int)reason
++    {
++        macdrv_event* event = macdrv_create_event(APP_QUIT_REQUESTED, nil);
++        BOOL ret;
++
++        event->deliver = 1;
++        event->app_quit_requested.reason = reason;
++
++        [eventQueuesLock lock];
++        for (WineEventQueue* queue in eventQueues)
++            [queue postEvent:event];
++        ret = [eventQueues count] > 0;
++        [eventQueuesLock unlock];
++
++        macdrv_release_event(event);
++        return ret;
++    }
++
++    /* The program refused to quit or didn't answer in time: close its windows instead. */
++    - (void) closeWindowsForQuit
++    {
++        if (quitCloseStarted) return;
++        quitCloseStarted = YES;
++        [self postQuitEvent:QUIT_REASON_CLOSE];
++    }
++
++    - (void) quitWindowsClosed
++    {
++        quitClosedTime = [[NSProcessInfo processInfo] systemUptime];
++    }
++
++    - (void) windowWasShown:(WineWindow*)window
++    {
++        if (!quitRequestTime || window.disabled || window.noForeground) return;
++        if (quitClosedTime && [[NSProcessInfo processInfo] systemUptime] - quitClosedTime >= QUIT_AGAIN_TIME) return;
++        quitShowedWindow = YES;
++        [quitWindows addObject:window];
++    }
++
++    /* The window the program asks the user something in since the last quit request, if any. Soon
++       after the request any new window counts; later only one that keeps another window disabled. */
++    - (NSWindow*) windowAskingAboutQuit:(BOOL)recent
++    {
++        NSWindow* asking = nil;
++        BOOL disabled = NO;
++
++        for (NSWindow* window in [NSApp windows])
++        {
++            if (![window isVisible]) continue;
++            if ([window isKindOfClass:[NSSavePanel class]]) return window;
++            if (![window isKindOfClass:[WineWindow class]]) continue;
++            if (((WineWindow*)window).disabled)
++                disabled = YES;
++            else if ([quitWindows containsObject:window])
++                asking = window;
++        }
++        return recent || disabled ? asking : nil;
++    }
++
++    /* Command-Q, the Dock's Quit or a quit Apple event.
++
++       The first one asks the program, as Windows does when the session ends (WM_QUERYENDSESSION).
++       If it refuses, or hasn't answered after QUIT_ANSWER_TIMEOUT, its windows get WM_CLOSE. So a
++       program can still ask about unsaved changes.
++
++       A second one ends the process, like Force Quit, while the first one is pending, or within
++       QUIT_AGAIN_TIME after the windows were sent WM_CLOSE. Not if
++       - it is the key repeating, or comes less than QUIT_DOUBLE_PRESS_TIME after the first;
++       - the program showed a window since the first one: it may be asking about unsaved changes.
++         While that window is open it is brought forward; after that, the program is asked again. */
++    - (void) quitRequested
++    {
++        NSTimeInterval now = [[NSProcessInfo processInfo] systemUptime], request;
++        BOOL recent = quitRequestTime && (!quitClosedTime || now - quitClosedTime < QUIT_AGAIN_TIME);
++        NSEvent* current = [NSApp currentEvent];
++        NSWindow* asking;
++
++        if (!terminatingDueToExternalRequest && [current type] == NSEventTypeKeyDown && [current isARepeat] &&
++            ![[NSAppleEventManager sharedAppleEventManager] currentAppleEvent])
++            return;
++
++        if ((asking = [self windowAskingAboutQuit:recent]))
++        {
++            [self tryToActivateIgnoringOtherApps:YES];
++            [asking makeKeyAndOrderFront:nil];
++            return;
++        }
++
++        if (recent && !quitShowedWindow)
++        {
++            if (now - quitRequestTime < QUIT_DOUBLE_PRESS_TIME) return;
++            NSLog(@"winemac: quit requested again: ending the process");
++            if (!terminatingDueToExternalRequest)
++                [self postExternalQuitRequest];
++            kill(getpid(), SIGKILL);
++        }
++
++        quitRequestTime = request = now;
++        quitClosedTime = 0;
++        quitCloseStarted = quitShowedWindow = NO;
++        [quitWindows release];
++        quitWindows = [[NSHashTable weakObjectsHashTable] retain];
++        [self postQuitEvent:QUIT_REASON_NONE];
++
++        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, QUIT_ANSWER_TIMEOUT * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
++            if (quitRequestTime == request)
++                [self closeWindowsForQuit];
++        });
+     }
+ 
+     static BOOL InputSourceShouldBeIgnored(TISInputSourceRef inputSource)
+@@ -2540,41 +2675,46 @@ - (NSApplicationTerminateReply) applicationShouldTerminate:(NSApplication *)send
+         NSApplicationTerminateReply ret = NSTerminateNow;
+         NSAppleEventManager* m = [NSAppleEventManager sharedAppleEventManager];
+         NSAppleEventDescriptor* desc = [m currentAppleEvent];
+-        macdrv_event* event;
+-        WineEventQueue* queue;
++        int reason;
+ 
+-        event = macdrv_create_event(APP_QUIT_REQUESTED, nil);
+-        event->deliver = 1;
+         switch ([[desc attributeDescriptorForKeyword:kAEQuitReason] int32Value])
+         {
+             case kAELogOut:
+             case kAEReallyLogOut:
+-                event->app_quit_requested.reason = QUIT_REASON_LOGOUT;
++                reason = QUIT_REASON_LOGOUT;
+                 break;
+             case kAEShowRestartDialog:
+-                event->app_quit_requested.reason = QUIT_REASON_RESTART;
++                reason = QUIT_REASON_RESTART;
+                 break;
+             case kAEShowShutdownDialog:
+-                event->app_quit_requested.reason = QUIT_REASON_SHUTDOWN;
++                reason = QUIT_REASON_SHUTDOWN;
+                 break;
+             default:
+-                event->app_quit_requested.reason = QUIT_REASON_NONE;
++                reason = QUIT_REASON_NONE;
+                 break;
+         }
+ 
+-        [eventQueuesLock lock];
++        if (reason == QUIT_REASON_NONE)
++        {
++            BOOL hasQueues;
++
++            [eventQueuesLock lock];
++            hasQueues = [eventQueues count] > 0;
++            [eventQueuesLock unlock];
++            if (!hasQueues) return NSTerminateNow;
++
++            // Not NSTerminateLater: until it has its reply, the app would get no events, so no
++            // second Command-Q either. The Windows side ends the process.
++            [self quitRequested];
++            return NSTerminateCancel;
++        }
+ 
+-        if ([eventQueues count])
++        if ([self postQuitEvent:reason])
+         {
+-            for (queue in eventQueues)
+-                [queue postEvent:event];
++            terminateReplyPending = YES;
+             ret = NSTerminateLater;
+         }
+ 
+-        [eventQueuesLock unlock];
+-
+-        macdrv_release_event(event);
+-
+         return ret;
+     }
+ 
+@@ -2873,6 +3013,18 @@ void macdrv_quit_reply(int reply)
+     });
+ }
+ 
++/***********************************************************************
++ *              macdrv_quit_windows_closed
++ *
++ * The program's windows were sent WM_CLOSE (QUIT_REASON_CLOSE).
++ */
++void macdrv_quit_windows_closed(void)
++{
++    OnMainThreadAsync(^{
++        [[WineApplicationController sharedController] quitWindowsClosed];
++    });
++}
++
+ /***********************************************************************
+  *              macdrv_using_input_method
+  */
+diff --git a/dlls/winemac.drv/cocoa_window.m b/dlls/winemac.drv/cocoa_window.m
+index 75375eb..7667af0 100644
+--- a/dlls/winemac.drv/cocoa_window.m
++++ b/dlls/winemac.drv/cocoa_window.m
+@@ -1784,6 +1784,9 @@ - (void) orderBelow:(WineWindow*)prev orAbove:(WineWindow*)next activate:(BOOL)a
+ 
+             [NSAnimationContext endGrouping];
+ 
++            if (!wasVisible)
++                [controller windowWasShown:self];
++
+             /* Cocoa may adjust the frame when the window is ordered onto the screen.
+                Generate a frame-changed event just in case.  The back end will ignore
+                it if nothing actually changed. */
+diff --git a/dlls/winemac.drv/dllmain.c b/dlls/winemac.drv/dllmain.c
+index b2abebd..edbf12d 100644
+--- a/dlls/winemac.drv/dllmain.c
++++ b/dlls/winemac.drv/dllmain.c
+@@ -39,6 +39,8 @@ struct quit_info {
+     UINT                count;
+     UINT                done;
+     DWORD               flags;
++    DWORD               timeout;
++    DWORD               start;
+     BOOL                result;
+     BOOL                replied;
+ };
+@@ -149,6 +151,14 @@ static void CALLBACK quit_callback(HWND hwnd, UINT msg, ULONG_PTR data, LRESULT
+         {
+             UINT i;
+ 
++            /* The windows were sent WM_CLOSE meanwhile: the program may be asking about unsaved
++               changes, so it closes that way. */
++            if (qi->result && qi->timeout && GetTickCount() - qi->start >= qi->timeout)
++            {
++                TRACE("agreed too late\n");
++                qi->result = FALSE;
++            }
++
+             qi->done = 0;
+             for (i = 0; i < qi->count; i++)
+             {
+@@ -214,6 +224,8 @@ NTSTATUS WINAPI macdrv_app_quit_request(void *arg, ULONG size)
+         goto fail;
+ 
+     qi->flags = params->flags;
++    qi->timeout = params->timeout;
++    qi->start = GetTickCount();
+     qi->result = TRUE;
+     qi->replied = FALSE;
+ 
+diff --git a/dlls/winemac.drv/macdrv_cocoa.h b/dlls/winemac.drv/macdrv_cocoa.h
+index 4989e8c..c489993 100644
+--- a/dlls/winemac.drv/macdrv_cocoa.h
++++ b/dlls/winemac.drv/macdrv_cocoa.h
+@@ -214,6 +214,7 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+ extern void macdrv_beep(void);
+ extern void macdrv_set_application_icon(CFArrayRef images);
+ extern void macdrv_quit_reply(int reply);
++extern void macdrv_quit_windows_closed(void);
+ extern bool macdrv_using_input_method(void);
+ extern void macdrv_set_mouse_capture_window(WineWindow *window);
+ extern void macdrv_set_cocoa_retina_mode(bool new_mode);
+@@ -312,8 +313,11 @@ static inline CGPoint cgpoint_win_from_mac(CGPoint point)
+     QUIT_REASON_LOGOUT,
+     QUIT_REASON_RESTART,
+     QUIT_REASON_SHUTDOWN,
++    QUIT_REASON_CLOSE,  /* not a question: close the program's windows (WM_CLOSE) */
+ };
+ 
++#define QUIT_ANSWER_TIMEOUT 2  /* seconds a program has to answer Command-Q (QUIT_REASON_NONE) */
++
+ typedef uint64_t macdrv_event_mask;
+ 
+ typedef struct macdrv_event {
+diff --git a/dlls/winemac.drv/unixlib.h b/dlls/winemac.drv/unixlib.h
+index 10ca50f..ac7aa07 100644
+--- a/dlls/winemac.drv/unixlib.h
++++ b/dlls/winemac.drv/unixlib.h
+@@ -71,6 +71,7 @@
+ {
+     struct dispatch_callback_params dispatch;
+     UINT flags;
++    UINT timeout;  /* ms after which an agreement is too late: the windows were sent WM_CLOSE; 0: never */
+ };
+ 
+ /* macdrv_dnd_query_exited params */
+diff --git a/dlls/winemac.drv/window.c b/dlls/winemac.drv/window.c
+index 6389734..0fb6751 100644
+--- a/dlls/winemac.drv/window.c
++++ b/dlls/winemac.drv/window.c
+@@ -1825,19 +1825,15 @@ done:
+ }
+ 
+ 
+-/***********************************************************************
+- *              macdrv_window_close_requested
+- *
+- * Handler for WINDOW_CLOSE_REQUESTED events.
+- */
+-void macdrv_window_close_requested(HWND hwnd)
++/* Whether a window's close button works. */
++static BOOL can_close_window(HWND hwnd)
+ {
+     HMENU sysmenu;
+ 
+     if (NtUserGetClassLongW(hwnd, GCL_STYLE) & CS_NOCLOSE)
+     {
+         TRACE("not closing win %p class style CS_NOCLOSE\n", hwnd);
+-        return;
++        return FALSE;
+     }
+ 
+     sysmenu = NtUserGetSystemMenu(hwnd, FALSE);
+@@ -1848,11 +1844,22 @@ void macdrv_window_close_requested(HWND hwnd)
+         if (state == 0xFFFFFFFF || (state & (MF_DISABLED | MF_GRAYED)))
+         {
+             TRACE("not closing win %p menu state 0x%08x\n", hwnd, state);
+-            return;
++            return FALSE;
+         }
+     }
++    return TRUE;
++}
++
+ 
+-    perform_window_command(hwnd, 0, 0, SC_CLOSE, HTCLOSE);
++/***********************************************************************
++ *              macdrv_window_close_requested
++ *
++ * Handler for WINDOW_CLOSE_REQUESTED events.
++ */
++void macdrv_window_close_requested(HWND hwnd)
++{
++    if (can_close_window(hwnd))
++        perform_window_command(hwnd, 0, 0, SC_CLOSE, HTCLOSE);
+ }
+ 
+ 
+@@ -2196,6 +2203,39 @@ void macdrv_reassert_window_position(HWND hwnd)
+ }
+ 
+ 
++/* Posts WM_CLOSE to the program's windows, as their close buttons would: visible top-level windows
++   without an owner. A disabled one has a dialog open, which must be answered first. */
++static void close_process_windows(void)
++{
++    ULONG count = 256, i;
++    HWND *list = NULL;
++    NTSTATUS status;
++    DWORD pid;
++
++    do
++    {
++        free(list);
++        if (!(list = malloc(count * sizeof(*list)))) return;
++        status = NtUserBuildHwndList(0, 0, FALSE, TRUE, 0, count, list, &count);
++    } while (status == STATUS_BUFFER_TOO_SMALL);
++    if (status) count = 0;
++    for (i = 0; i < count; i++)
++    {
++        DWORD style;
++
++        if (!list[i] || list[i] == (HWND)1) continue;
++        if (!NtUserGetWindowThread(list[i], &pid) || pid != GetCurrentProcessId()) continue;
++        style = NtUserGetWindowLongW(list[i], GWL_STYLE);
++        if (!(style & WS_VISIBLE) || (style & WS_DISABLED)) continue;
++        if (NtUserGetWindowRelative(list[i], GW_OWNER) || !can_close_window(list[i])) continue;
++        TRACE("posting WM_CLOSE to win %p\n", list[i]);
++        NtUserPostMessage(list[i], WM_CLOSE, 0, 0);
++    }
++    free(list);
++    macdrv_quit_windows_closed();
++}
++
++
+ /***********************************************************************
+  *              macdrv_app_quit_requested
+  *
+@@ -2209,6 +2249,13 @@ void macdrv_app_quit_requested(const macdrv_event *event)
+ 
+     TRACE("reason %d\n", event->app_quit_requested.reason);
+ 
++    if (event->app_quit_requested.reason == QUIT_REASON_CLOSE)
++    {
++        close_process_windows();
++        return;
++    }
++    if (event->app_quit_requested.reason == QUIT_REASON_NONE)
++        params.timeout = QUIT_ANSWER_TIMEOUT * 1000;
+     if (event->app_quit_requested.reason == QUIT_REASON_LOGOUT)
+         params.flags = ENDSESSION_LOGOFF;
+ 
