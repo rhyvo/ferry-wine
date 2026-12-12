@@ -36,7 +36,7 @@ index 04713ef..06fa30f 100644
      - (void) windowWasDestroyed;
      - (void) quitQuestionWasShown:(NSWindow*)window;
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index 9465c20..e20cd6a 100644
+index b1f736b..3982e06 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
 @@ -1050,11 +1050,39 @@ - (BOOL) setMode:(CGDisplayModeRef)mode forDisplay:(CGDirectDisplayID)displayID

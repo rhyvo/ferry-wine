@@ -20,10 +20,10 @@ times out.
 Tested by tests/fullscreen.sh (the order "the display mode with a window larger than it").
 ---
 diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
-index e20cd6a..cab1c16 100644
+index 3982e06..41dbb5f 100644
 --- a/dlls/winemac.drv/cocoa_app.m
 +++ b/dlls/winemac.drv/cocoa_app.m
-@@ -3004,7 +3004,8 @@ int macdrv_set_display_mode(CGDirectDisplayID displayID, CGDisplayModeRef displa
+@@ -3009,7 +3009,8 @@ int macdrv_set_display_mode(CGDirectDisplayID displayID, CGDisplayModeRef displa
  {
      __block int ret;
  

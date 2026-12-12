@@ -96,7 +96,8 @@ done
 # (b) Agrees to WM_QUERYENDSESSION but asks about unsaved work on WM_CLOSE: one Command-Q, then two
 #     quick ones, then more while it asks, also after 10 s, must leave it there. After Cancel,
 #     Command-Q asks again, however soon; Yes closes it.
-for mode in edit box; do
+#     Also with its window owned by one that can't be seen, or without a working close button.
+for mode in edit box owned owned0 noclose; do
     start $mode; cmdq; sleep 1
     if running && dialog && ! logged WM_QUERYENDSESSION; then pass "(b) $mode: one Command-Q asks about unsaved work"
     else fail "(b) $mode: one Command-Q didn't ask"; fi
@@ -149,10 +150,31 @@ if running && [[ $(count WM_QUERYENDSESSION) == 1 ]]; then pass "(e) traybox: Ca
 else fail "(e) traybox: Cancel didn't keep it running"; fi
 finish
 
-# (f) No window that can be closed: asked at once, it agrees and ends.
-start noclose; cmdq
-if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) noclose: agrees and ends at once"
-else fail "(f) noclose: still running, or got WM_CLOSE"; fi
+# (f) No window that can be seen: asked at once, it agrees and ends.
+start hidden; cmdq
+if wait_until 2 gone && logged 'WM_ENDSESSION 1' && ! logged WM_CLOSE; then pass "(f) hidden: agrees and ends at once"
+else fail "(f) hidden: still running, or got WM_CLOSE"; fi
+finish
+
+# (m) Hides its window on WM_CLOSE and asks in a box the hidden window owns: that stays, also when
+#     Command-Q comes more than 10 s later.
+start hidebox; cmdq; wait_until 5 dialog || true
+sleep 11; cmdq; sleep 4; cmdq; sleep 1
+if running && dialog && [[ $(count answer) == 0 ]] && ! logged WM_QUERYENDSESSION; then pass "(m) hidebox: a question owned by a hidden window stays"
+else fail "(m) hidebox: ended, or its question was closed"; fi
+finish
+
+# (n) Saves with its window disabled and no dialog: one Command-Q doesn't cut it off.
+start busy; cmdq; sleep 5
+if running && logged saved && ! logged WM_CLOSE && ! logged WM_QUERYENDSESSION; then pass "(n) busy: one Command-Q doesn't end it while it saves"
+else fail "(n) busy: ended while it saved, or asked"; fi
+finish
+
+# (o) Asked about the session's end since its window is hidden, but busy; it agrees only once its
+#     question is up: too late, the question stays.
+start twothread; cmdq; wait_until 8 dialog || true; sleep 2
+if running && dialog && logged WM_QUERYENDSESSION && ! logged 'WM_ENDSESSION 1'; then pass "(o) twothread: an agreement after its question came up doesn't end it"
+else fail "(o) twothread: ended with its question up, or it wasn't asked"; fi
 finish
 
 # (g) Never handles messages: nothing on the first Command-Q, ended by the second.

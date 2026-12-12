@@ -14,7 +14,15 @@
  *             logs "saved"
  *   traybox   the same, but asks on WM_QUERYENDSESSION, in a message box without an owner
  *   traylate  hides its window on WM_CLOSE and asks 2 seconds later
- *   noclose   a window without a working close button (CS_NOCLOSE)
+ *   noclose   the same as edit, with a window without a working close button (CS_NOCLOSE)
+ *   hidden    hides its window by itself a second after it shows
+ *   owned     the same as edit, with a window owned by a hidden one
+ *   owned0    the same, owned by a visible one of 0 x 0
+ *   hidebox   hides its window on WM_CLOSE, then asks in a message box owned by it
+ *   busy      a second after its window shows, saves for 5 s on another thread, with the window
+ *             disabled, then logs "saved"
+ *   twothread has a hidden window on a second thread that handles messages. On WM_CLOSE it hides its
+ *             window, is busy for 4 s and asks in a message box without an owner
  *   stubborn  refuses WM_QUERYENDSESSION and ignores WM_CLOSE
  *   hang      stops handling messages a second after its window shows
  *   answer    no window of its own: presses the button of the open question whose id is the third
@@ -60,6 +68,14 @@ static BOOL save_panel(HWND hwnd)
     return ret;
 }
 
+static DWORD WINAPI save_thread(void *hwnd)
+{
+    Sleep(5000);
+    log_line("saved", -1);
+    EnableWindow(hwnd, TRUE);
+    return 0;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     switch (msg)
@@ -76,7 +92,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_CLOSE:
         log_line("WM_CLOSE", -1);
         if (is("stubborn")) return 0;
-        if (is("edit") && !ask_save(hwnd)) return 0;
+        if ((is("edit") || is("noclose") || is("owned") || is("owned0")) && !ask_save(hwnd)) return 0;
+        if (is("hidebox")) { ShowWindow(hwnd, SW_HIDE); if (!ask_save(hwnd)) return 0; }
+        if (is("twothread")) { ShowWindow(hwnd, SW_HIDE); Sleep(4000); if (!ask_save(NULL)) return 0; }
         if (is("box") && !ask_save(NULL)) return 0;
         if (is("panel") && !save_panel(hwnd)) return 0;
         if (is("late")) { SetTimer(hwnd, 2, 2000, NULL); return 0; }
@@ -91,6 +109,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         KillTimer(hwnd, wp);
         if (is("hang")) { log_line("hung", -1); Sleep(INFINITE); }
         if (is("open")) ask_save(hwnd);
+        if (is("hidden")) ShowWindow(hwnd, SW_HIDE);
+        if (is("busy")) { EnableWindow(hwnd, FALSE); CloseHandle(CreateThread(NULL, 0, save_thread, hwnd, 0, NULL)); }
         if (is("openbox")) ask_save(NULL);
         if (is("late") && ask_save(hwnd)) DestroyWindow(hwnd);
         if (is("traylate") && ask_save(NULL)) DestroyWindow(hwnd);
@@ -103,10 +123,19 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     return DefWindowProcA(hwnd, msg, wp, lp);
 }
 
+static DWORD WINAPI second_thread(void *arg)
+{
+    MSG msg;
+
+    CreateWindowA("static", "second", WS_POPUP, 0, 0, 10, 10, 0, 0, 0, 0);
+    while (GetMessageA(&msg, 0, 0, 0) > 0) DispatchMessageA(&msg);
+    return 0;
+}
+
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
 {
     WNDCLASSA wc = { .lpfnWndProc = wndproc, .hInstance = inst, .lpszClassName = "ferry_quittest" };
-    HWND hwnd;
+    HWND hwnd, owner = 0;
     MSG msg;
 
     if (__argc < 3) return 2;
@@ -122,11 +151,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show)
     wc.hCursor = LoadCursorA(0, (LPCSTR)IDC_ARROW);
     if (is("noclose")) wc.style = CS_NOCLOSE;
     RegisterClassA(&wc);
+    if (is("twothread")) CloseHandle(CreateThread(NULL, 0, second_thread, NULL, 0, NULL));
+    if (is("owned") || is("owned0"))
+        owner = CreateWindowA("static", "owner", WS_POPUP | (is("owned0") ? WS_VISIBLE : 0), 0, 0, 0, 0, 0, 0, inst, 0);
     hwnd = CreateWindowA("ferry_quittest", "Ferry quit test", WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-                         200, 200, 400, 300, 0, 0, inst, 0);
+                         200, 200, 400, 300, owner, 0, inst, 0);
     SetForegroundWindow(hwnd);
     log_line("shown", -1);
-    if (is("hang") || is("open") || is("openbox")) SetTimer(hwnd, 1, 1000, NULL);
+    if (is("hang") || is("open") || is("openbox") || is("hidden") || is("busy")) SetTimer(hwnd, 1, 1000, NULL);
     while (GetMessageA(&msg, 0, 0, 0) > 0)
     {
         TranslateMessage(&msg);
