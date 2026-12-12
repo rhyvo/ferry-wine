@@ -1,7 +1,8 @@
 #!/bin/bash
 # Manual test (needs a display, so it isn't run in CI): a program that goes full screen at start has
 # its window where it put it, so clicks land where the pointer is
-# (patches/0028-winemac-fullscreen-at-start-position.patch).
+# (patches/0028-winemac-fullscreen-at-start-position.patch), and doesn't hang when it sets the display
+# mode with a resizable window open (patches/0029-winemac-display-mode-deadlock.patch).
 #
 # Usage: tests/fullscreen.sh <ferry-wine-*.tar.xz | unpacked folder> <fstest.exe>
 # fstest.exe is tests/programs/fstest.c:
@@ -38,7 +39,7 @@ fi
 
 failures=0
 pass() { echo "PASS: $1"; }
-fail() { echo "FAIL: $1"; failures=$((failures + 1)); tr -d '\r' <"$log" | sed 's/^/    /'; }
+fail() { echo "FAIL: $1"; failures=$((failures + 1)); { tr -d '\r' <"$log" | sed 's/^/    /'; } 2>/dev/null || true; }
 
 read -r screen_w screen_h <<<"$(fs screen)"
 # the largest mode smaller than the desktop's both ways
@@ -51,14 +52,31 @@ WINE_TIMEOUT=300 run_wine "$prefix" wineboot -u >"$tools/wineboot.log" 2>&1 && w
 cp "$FSTEST" "$prefix/drive_c/fstest.exe"
 log="$prefix/drive_c/fs.log"
 
-# check <what> <step…>: runs fstest.exe with these steps and checks its window, then its clicks.
-check() {
-    local what=$1 p pid='' end=$((SECONDS + 60)) now clicks expected; shift
-    rm -f "$log"
-    WINE_TIMEOUT=120 run_wine "$prefix" 'C:\fstest.exe' 'C:\fs.log' "$w" "$h" "$@" >>"$tools/run.log" 2>&1 &
-    until grep -q '^now' "$log" 2>/dev/null; do
-        (( SECONDS < end )) || { echo "FAIL: $what: no window"; stop_prefix_processes "$prefix"; exit 1; }
+# end_program: ends fstest.exe, also one that hangs; macOS then puts the display's mode back.
+end_program() {
+    local p end=$((SECONDS + 15))
+    for p in $(pids_of_prefix "$prefix"); do [[ "$(ps -o comm= -p "$p")" != 'C:\fstest.exe' ]] || kill -9 "$p" 2>/dev/null || true; done
+    until [[ "$(fs screen)" == "$screen_w $screen_h" ]]; do
+        (( SECONDS < end )) || { echo "FAIL: the display didn't go back to $screen_w x $screen_h"; exit 1; }
         sleep 0.5
+    done
+    sleep 2
+}
+
+# check <what> <step…>: runs fstest.exe with these steps and checks its window, then its clicks.
+# It has 20 seconds to get through the steps, and is ended after 60 in any case.
+check() {
+    local what=$1 p pid='' end=$((SECONDS + 20)) now clicks expected; shift
+    rm -f "$log"
+    WINE_TIMEOUT=60 run_wine "$prefix" 'C:\fstest.exe' 'C:\fs.log' "$w" "$h" "$@" >>"$tools/run.log" 2>&1 &
+    until grep -q '^now' "$log" 2>/dev/null; do
+        if (( SECONDS >= end )); then fail "$what: hangs, or no window, after:"; end_program; return 0; fi
+        # forward as soon as it shows: the mode is set at once only while the program is the active app
+        if [[ -z "$pid" ]] && grep -q '^show' "$log" 2>/dev/null; then
+            for p in $(pids_of_prefix "$prefix"); do [[ "$(ps -o comm= -p "$p")" != 'C:\fstest.exe' ]] || pid=$p; done
+            [[ -z "$pid" ]] || "$tools/menubar" front "$pid" || true
+        fi
+        sleep 0.2
     done
     sleep 3
     for p in $(pids_of_prefix "$prefix"); do [[ "$(ps -o comm= -p "$p")" != 'C:\fstest.exe' ]] || pid=$p; done
@@ -82,14 +100,16 @@ check() {
         if [[ "$clicks" == "$expected" ]]; then pass "$what: clicks land where the pointer is"
         else fail "$what: clicked at 300,400 and 300,10"; fi
     fi
-    kill -9 "$pid" 2>/dev/null || true
-    sleep 2
+    end_program
 }
 
 check "the display mode, then the window" mode popup show
 check "the window, then the display mode" popup show wait mode wait
 check "the window, right after it the display mode" popup show mode
 check "a window made borderless, then the display mode" caption show strip pos wait mode wait
+# patch 0029: macOS fits a resizable window to the smaller screen while the mode is being set
+check "the display mode with a window larger than it, made borderless after" \
+    caption show wait wait wait wait wait wait wait wait mode strip pos
 
 stop_prefix_processes "$prefix"
 if [[ $failures -eq 0 ]]; then echo "Full screen test PASSED"; else echo "Full screen test FAILED ($failures failed)"; exit 1; fi

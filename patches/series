@@ -26,3 +26,4 @@
 0026-comdlg32-mac-panel-for-ferry-helper.patch
 0027-winemac-quit-always-does-something.patch
 0028-winemac-fullscreen-at-start-position.patch
+0029-winemac-display-mode-deadlock.patch

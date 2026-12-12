@@ -1,0 +1,131 @@
+Subject: winemac: Setting a smaller display mode with a resizable window open doesn't hang.
+
+ChangeDisplaySettings calls the driver with win32u's display lock held. macdrv_set_display_mode() sets
+the mode on the main thread and waits in OnMainThread(), which handles queries from the main thread
+meanwhile. If a window with a resizable frame is larger than the new mode, macOS fits it to the smaller
+screen while the mode is being set, which starts a live resize, and QUERY_RESIZE_START comes back to
+the waiting thread. Its handler needs the window's size limits, so the screen's size
+(sync_window_min_max_info, NtUserGetSystemMetrics), and that takes the display lock the same thread
+already holds. The program hung for good, with the display in the new mode.
+
+This is in plain Wine 11.23 and Wine Staging 11.23: all of that path is theirs, and none of Ferry's
+patches changes it.
+
+Now the wait for a mode change handles no queries: one that comes stays in the thread's queue until the
+program handles events again, when the lock is free, and the main thread doesn't wait for its answer
+(as with a query that timed out: the resize goes on with the limits the window had).
+
+Other threads' windows were not affected: their thread waits for the lock, and the main thread's query
+times out.
+Tested by tests/fullscreen.sh (the order "the display mode with a window larger than it").
+---
+diff --git a/dlls/winemac.drv/cocoa_app.m b/dlls/winemac.drv/cocoa_app.m
+index e20cd6a..cab1c16 100644
+--- a/dlls/winemac.drv/cocoa_app.m
++++ b/dlls/winemac.drv/cocoa_app.m
+@@ -3004,7 +3004,8 @@ int macdrv_set_display_mode(CGDirectDisplayID displayID, CGDisplayModeRef displa
+ {
+     __block int ret;
+ 
+-    OnMainThread(^{
++    /* win32u calls this with its display lock held. */
++    OnMainThreadDeferringQueries(^{
+         ret = [[WineApplicationController sharedController] setMode:display_mode forDisplay:displayID];
+     });
+ 
+diff --git a/dlls/winemac.drv/cocoa_event.h b/dlls/winemac.drv/cocoa_event.h
+index 7a85db4..ba64247 100644
+--- a/dlls/winemac.drv/cocoa_event.h
++++ b/dlls/winemac.drv/cocoa_event.h
+@@ -44,6 +44,7 @@ @interface WineEventQueue : NSObject
+ 
+     int             fds[2]; /* Pipe signaling when there are events queued. */
+     int             kq; /* kqueue for waiting in OnMainThread(). */
++    BOOL            deferQueries; /* waiting in OnMainThreadDeferringQueries() */
+ 
+     macdrv_event_handler event_handler;
+ 
+@@ -63,6 +64,7 @@ - (void) resetMouseEventPositions:(CGPoint)pos;
+ @end
+ 
+ void OnMainThread(dispatch_block_t block);
++void OnMainThreadDeferringQueries(dispatch_block_t block);
+ 
+ macdrv_event* macdrv_create_event(int type, WineWindow* window);
+ macdrv_event* macdrv_retain_event(macdrv_event *event);
+diff --git a/dlls/winemac.drv/cocoa_event.m b/dlls/winemac.drv/cocoa_event.m
+index ce99ba7..30a6c62 100644
+--- a/dlls/winemac.drv/cocoa_event.m
++++ b/dlls/winemac.drv/cocoa_event.m
+@@ -335,6 +335,8 @@ - (BOOL) query:(macdrv_query*)query timeout:(NSTimeInterval)timeout flags:(NSUIn
+ 
+         [self postEvent:event];
+         macdrv_release_event(event);
++        /* The thread waits for us, and handles this only after that. */
++        if (deferQueries) return FALSE;
+         timedout = ![[WineApplicationController sharedController] waitUntilQueryDone:&query->done
+                                                                              timeout:timeoutDate
+                                                                        processEvents:(flags & WineQueryProcessEvents) != 0];
+@@ -489,7 +491,7 @@ - (int) registerHotKey:(UInt32)keyCode modifiers:(UInt32)modifiers vkey:(unsigne
+  *
+  * Run a block on the main thread synchronously.
+  */
+-void OnMainThread(dispatch_block_t block)
++static void on_main_thread(dispatch_block_t block, BOOL deferQueries)
+ {
+ @autoreleasepool
+ {
+@@ -505,6 +507,7 @@ void OnMainThread(dispatch_block_t block)
+     }
+ 
+     finished = FALSE;
++    if (queue && deferQueries) queue->deferQueries = TRUE;
+     OnMainThreadAsync(^{
+         block();
+         finished = TRUE;
+@@ -527,7 +530,7 @@ void OnMainThread(dispatch_block_t block)
+                 struct kevent kev;
+ 
+                 while (!finished &&
+-                       (macDrvEvent = [queue getEventMatchingMask:event_mask_for_type(QUERY_EVENT)]))
++                       (macDrvEvent = [queue getEventMatchingMask:deferQueries ? 0 : event_mask_for_type(QUERY_EVENT)]))
+                 {
+                     queue->event_handler(macDrvEvent->event);
+                 }
+@@ -536,6 +539,11 @@ void OnMainThread(dispatch_block_t block)
+                     kevent(queue->kq, NULL, 0, &kev, 1, NULL);
+             }
+         }
++        if (deferQueries)
++        {
++            queue->deferQueries = FALSE;
++            [queue signalEventAvailable];  /* for what is still in the queue */
++        }
+     }
+     else
+     {
+@@ -545,6 +553,24 @@ void OnMainThread(dispatch_block_t block)
+ }
+ }
+ 
++void OnMainThread(dispatch_block_t block)
++{
++    on_main_thread(block, FALSE);
++}
++
++/***********************************************************************
++ *              OnMainThreadDeferringQueries
++ *
++ * OnMainThread() for a caller that holds a lock which handling a query
++ * may need, such as win32u's display lock: a query from the main thread
++ * stays in the queue until the caller processes events again, and the
++ * main thread doesn't wait for it.
++ */
++void OnMainThreadDeferringQueries(dispatch_block_t block)
++{
++    on_main_thread(block, TRUE);
++}
++
+ 
+ /***********************************************************************
+  *              macdrv_create_event_queue
