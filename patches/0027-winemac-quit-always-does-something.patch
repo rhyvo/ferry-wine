@@ -42,8 +42,13 @@ Limits:
 - A program that hangs with a dialog open, or in WM_ENDSESSION, needs macOS's own Force Quit.
 - A question a program draws inside its own window (many games) can't be seen from here. Another
   Command-Q 3 to 10 seconds later ends such a program.
-- A question in a window of its own kind, whose owner isn't disabled, gets WM_CLOSE like any window if
-  it was open for longer, which cancels it.
+- A question in a window of its own kind, whose owner isn't disabled or that has no owner, gets WM_CLOSE
+  like any window if it was open for longer, which cancels it. If it stays, another Command-Q 3 to 10
+  seconds later ends the program.
+- The 13 seconds don't hold for a program that also has a visible window of no size, such as the owner of
+  some older programs' main window: another Command-Q 3 to 10 seconds later can end it while it saves.
+- A window owned by another program's window, or given another owner later, isn't brought up to date when
+  that owner is enabled or disabled, only when it changes itself.
 
 Logging out, restarting and shutting down give the quit event a reason. They stay as in Wine: one
 question, its answer, no WM_CLOSE and no ended process.
